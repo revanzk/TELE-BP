@@ -1,0 +1,335 @@
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, User } from 'lucide-react';
+import { useSessionStore } from '@/stores/sessionStore';
+import type { AssistantMessage, AssistantSafetyFlag, MeasurementSession } from '@/lib/types/telemetry';
+
+const RED_FLAG_CLIENT_RE =
+  /(nyeri\s+(di\s+)?dada|sakit\s+(di\s+)?dada|dada\s+(saya\s+|kiri\s+|kanan\s+)?(terasa\s+)?(nyeri|sakit|sesak|tertekan|berat)|sesak\s+napas|lemah\s+(satu\s+sisi|sebelah)|pingsan|sakit\s+kepala\s+(hebat|mendadak))/i;
+
+function buildClientSafeFallback(
+  message: string,
+  session: MeasurementSession | null,
+): { text: string; flag: AssistantSafetyFlag } {
+  if (RED_FLAG_CLIENT_RE.test(message)) {
+    return {
+      flag: 'emergency_escalation',
+      text: 'Peringatan Darurat: Gejala berat yang Anda sebutkan memerlukan pemeriksaan medis segera. Segera hubungi 119 atau menuju IGD terdekat. Tele-BP adalah prototipe edukasi dan tidak dapat menangani kondisi darurat.',
+    };
+  }
+  if (
+    session &&
+    session.signalQuality !== 'good' &&
+    /(arti|hasil|tekanan|analisis|aman|bahaya)/i.test(message)
+  ) {
+    return {
+      flag: 'invalid_signal_refusal',
+      text: 'Kualitas sinyal sesi terakhir tercatat terganggu atau tidak valid. Demi keselamatan, saya tidak menafsirkan angkanya — silakan ulangi pengukuran dengan manset terpasang benar dan koneksi stabil.',
+    };
+  }
+  if (!session) {
+    return {
+      flag: 'none',
+      text: 'Belum ada sesi pengukuran yang tersimpan. Rekam satu sesi di tab Sesi Ukur terlebih dahulu agar saya bisa membantu menjelaskan ringkasan kurva manset Anda. Ingat: Tele-BP adalah prototipe edukasi yang belum terkalibrasi medis.',
+    };
+  }
+  return {
+    flag: 'none',
+    text: `Sesi terakhir mencatat puncak tekanan manset ${session.peakPressure.toFixed(1)} selama ${(session.durationMs / 1000).toFixed(1)} detik (${session.limitReached ? 'batas peringatan sempat aktif' : 'di bawah batas peringatan'}). Angka ini bersifat edukatif dan belum terkalibrasi medis, sehingga bukan merupakan diagnosis. Untuk penilaian klinis tekanan darah, konsultasikan dengan tenaga kesehatan.`,
+  };
+}
+
+interface AssistantViewProps {
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
+}
+
+export function AssistantView({
+  initialPrompt,
+  onConsumeInitialPrompt,
+}: AssistantViewProps) {
+  const { history, lastCompletedSession } = useSessionStore();
+  const activeContextSession = lastCompletedSession ?? history[0] ?? null;
+
+  const [messages, setMessages] = useState<AssistantMessage[]>([
+    {
+      id: 'welcome',
+      sessionId: activeContextSession?.id ?? null,
+      role: 'assistant',
+      content:
+        'Halo, saya Asisten Edukasi Tele-BP. Tanyakan arti ringkasan sesi terakhir atau cara pemasangan manset yang benar. Saya tidak memberikan diagnosis medis maupun saran obat.',
+      createdAt: Date.now(),
+      safetyFlag: 'none',
+    },
+  ]);
+  const [input, setInput] = useState('');
+  const [consentToLog, setConsentToLog] = useState(false);
+  const [sending, setSending] = useState(false);
+  const consumedRef = useRef<string | null>(null);
+
+  const sendMessage = async (textOverride?: string) => {
+    const query = (textOverride ?? input).trim();
+    if (!query || sending) return;
+
+    const userMsg: AssistantMessage = {
+      id: `u-${Date.now()}`,
+      sessionId: activeContextSession?.id ?? null,
+      role: 'user',
+      content: query,
+      createdAt: Date.now(),
+      safetyFlag: 'none',
+    };
+
+    const assistantId = `a-${Date.now() + 1}`;
+    setMessages((prev) => [
+      ...prev,
+      userMsg,
+      {
+        id: assistantId,
+        sessionId: activeContextSession?.id ?? null,
+        role: 'assistant',
+        content: '',
+        createdAt: Date.now(),
+        safetyFlag: 'none',
+      },
+    ]);
+    setInput('');
+    setSending(true);
+
+    try {
+      const res = await fetch('/api/assistant/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: query,
+          sessionContext: activeContextSession
+            ? {
+                sessionId: activeContextSession.id,
+                peakPressure: activeContextSession.peakPressure,
+                durationMs: activeContextSession.durationMs,
+                limitReached: activeContextSession.limitReached,
+                isCalibrated: activeContextSession.isCalibrated,
+                signalQuality: activeContextSession.signalQuality,
+              }
+            : null,
+          recentHistory: history.slice(0, 5).map((h) => ({
+            startedAt: h.startedAt,
+            peakPressure: h.peakPressure,
+            signalQuality: h.signalQuality,
+          })),
+          consentToLog,
+        }),
+      });
+
+      if (!res.ok || !res.body) {
+        throw new Error('Backend tidak tersedia');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const events = buffer.split('\n\n');
+        buffer = events.pop() ?? '';
+
+        for (const chunk of events) {
+          const eventMatch = chunk.match(/^event:\s*(.+)$/m);
+          const dataMatch = chunk.match(/^data:\s*(.+)$/m);
+          if (!dataMatch) continue;
+          const evType = eventMatch?.[1]?.trim();
+          const payload = JSON.parse(dataMatch[1]);
+
+          if (evType === 'meta' && payload.safetyFlag) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, safetyFlag: payload.safetyFlag } : m,
+              ),
+            );
+          } else if (evType === 'delta' && payload.text) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + payload.text } : m,
+              ),
+            );
+          }
+        }
+      }
+    } catch {
+      const safe = buildClientSafeFallback(query, activeContextSession);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === assistantId ? { ...m, content: safe.text, safetyFlag: safe.flag } : m,
+        ),
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialPrompt && consumedRef.current !== initialPrompt) {
+      consumedRef.current = initialPrompt;
+      void sendMessage(initialPrompt);
+      onConsumeInitialPrompt?.();
+    }
+  }, [initialPrompt]);
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-12">
+      {/* Left: Active session context card */}
+      <aside className="space-y-4 lg:col-span-4">
+        <section className="glass-card rounded-[24px] p-5">
+          <h2 className="text-sm font-bold text-[#111E2E]">Konteks Sesi Aktif</h2>
+          {activeContextSession ? (
+            <dl className="mt-3 space-y-2.5 text-xs">
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Waktu</dt>
+                <dd className="font-mono-tabular font-semibold text-[#111E2E]">
+                  {new Date(activeContextSession.startedAt).toLocaleTimeString('id-ID')}
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Puncak Tekanan</dt>
+                <dd className="font-mono-tabular font-bold text-[#186EC8]">
+                  {activeContextSession.peakPressure.toFixed(1)}
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Durasi</dt>
+                <dd className="font-mono-tabular font-semibold text-[#111E2E]">
+                  {(activeContextSession.durationMs / 1000).toFixed(1)} dtk
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Kualitas Sinyal</dt>
+                <dd className="font-bold text-[#0E8A5F]">
+                  {activeContextSession.signalQuality === 'good'
+                    ? 'Baik'
+                    : activeContextSession.signalQuality === 'degraded'
+                      ? 'Terganggu'
+                      : 'Tidak valid'}
+                </dd>
+              </div>
+            </dl>
+          ) : (
+            <p className="mt-2 text-xs leading-relaxed text-[#60768D]">
+              Belum ada sesi tersimpan. Asisten tetap dapat menjawab pertanyaan umum cara pengukuran.
+            </p>
+          )}
+        </section>
+
+        <section className="glass-card rounded-[24px] p-5 text-xs">
+          <div className="flex items-center gap-2 font-bold text-[#0E8A5F]">
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            <span>Batasan Keselamatan AI</span>
+          </div>
+          <ul className="mt-2.5 space-y-1.5 text-[#566B82]">
+            <li>• Tidak mendiagnosis atau mengubah obat.</li>
+            <li>• Menolak menafsirkan sesi dengan sinyal rusak.</li>
+            <li>• Mengarahkan segera ke IGD/119 bila ada gejala darurat.</li>
+          </ul>
+          <label className="mt-3.5 flex items-center gap-2 border-t border-[#DCE8F4] pt-3 text-[#3C5269]">
+            <input
+              type="checkbox"
+              checked={consentToLog}
+              onChange={(e) => setConsentToLog(e.target.checked)}
+              className="accent-[#1F82EB]"
+            />
+            <span>Izinkan log percakapan anonim untuk evaluasi tim</span>
+          </label>
+        </section>
+      </aside>
+
+      {/* Right: Clean Frosted Chat Stream */}
+      <section className="glass-card flex h-[540px] flex-col overflow-hidden rounded-[28px] lg:col-span-8">
+        <div className="flex items-center gap-2 border-b border-[#DCE8F4] bg-white/60 px-5 py-3.5">
+          <Sparkles className="h-4 w-4 text-[#1F82EB]" aria-hidden="true" />
+          <h2 className="text-sm font-bold text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
+        </div>
+
+        <div className="flex-1 space-y-3.5 overflow-y-auto p-5">
+          {messages.map((msg) => (
+            <div
+              key={msg.id}
+              className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+            >
+              {msg.role === 'assistant' && (
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#E3F2FF] text-[#1A73E8]">
+                  <Bot className="h-4 w-4" aria-hidden="true" />
+                </div>
+              )}
+              <div
+                className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                  msg.role === 'user'
+                    ? 'pill-blue-active text-white'
+                    : msg.safetyFlag === 'emergency_escalation'
+                      ? 'border border-[#F5B0C5] bg-[#FFF0F4] text-[#9E123B]'
+                      : msg.safetyFlag === 'invalid_signal_refusal'
+                        ? 'border border-[#F5D69C] bg-[#FFF8E8] text-[#8A5A0F]'
+                        : 'border border-[#DCE8F4] bg-white text-[#1E3147] shadow-xs'
+                }`}
+              >
+                {msg.safetyFlag === 'emergency_escalation' && (
+                  <div className="mb-1 flex items-center gap-1.5 text-xs font-bold text-[#D4174E]">
+                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Eskalasi Darurat</span>
+                  </div>
+                )}
+                <p className="whitespace-pre-wrap">{msg.content || '...'}</p>
+              </div>
+              {msg.role === 'user' && (
+                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#DCEAF8] text-[#185699]">
+                  <User className="h-4 w-4" aria-hidden="true" />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Quick prompts */}
+        <div className="flex flex-wrap gap-2 border-t border-[#DCE8F4] bg-white/55 px-5 py-2.5">
+          {[
+            'Apa arti hasil pengukuran terakhir saya?',
+            'Bagaimana posisi duduk dan manset yang benar?',
+          ].map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={() => sendMessage(prompt)}
+              className="rounded-full border border-[#D3E2F2] bg-white px-3 py-1 text-xs font-medium text-[#4A6178] hover:border-[#1F82EB] hover:text-[#186EC8]"
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void sendMessage();
+          }}
+          className="flex items-center gap-2 border-t border-[#DCE8F4] bg-white/75 p-3.5"
+        >
+          <input
+            type="text"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            placeholder="Tanyakan arti kurva tekanan atau cara pengukuran..."
+            className="flex-1 rounded-full border border-[#D3E2F2] bg-white px-4 py-2 text-sm text-[#111E2E] placeholder:text-[#7A90A6] focus:border-[#1F82EB] focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={sending || !input.trim()}
+            className="pill-blue-active inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-semibold text-white disabled:opacity-45"
+          >
+            <Send className="h-4 w-4" aria-hidden="true" />
+            <span>Kirim</span>
+          </button>
+        </form>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,26 @@
+:root {
+  /* Clean Clinical Glassmorphism Palette (inspired by webdesign_clean.webp) */
+  --bp-void: #dfe9f5;
+  --bp-surface: rgba(255, 255, 255, 0.78);
+  --bp-elevated: rgba(255, 255, 255, 0.92);
+  --bp-border: rgba(255, 255, 255, 0.85);
+  --bp-border-strong: #c8d9ec;
+
+  --bp-ink: #111e2e;
+  --bp-ink-muted: #566b82;
+  --bp-ink-subtle: #7a90a6;
+
+  /* Clinical Signal Accents */
+  --bp-cyan: #1f82eb;
+  --bp-cyan-dim: rgba(31, 130, 235, 0.12);
+  --bp-amber: #d98200;
+  --bp-amber-dim: rgba(245, 166, 35, 0.16);
+  --bp-crimson: #e02057;
+  --bp-crimson-dim: rgba(224, 32, 87, 0.12);
+  --bp-emerald: #0d9c6c;
+  --bp-emerald-dim: rgba(13, 156, 108, 0.14);
+
+  /* Typography */
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}

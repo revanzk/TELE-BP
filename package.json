@@ -1,0 +1,10 @@
+{
+  "name": "telebp-root",
+  "private": true,
+  "scripts": {
+    "dev:web": "pnpm --dir frontend run dev",
+    "dev:api": "pnpm --dir backend run dev",
+    "build": "pnpm --dir frontend run build && pnpm --dir backend run build",
+    "test": "pnpm --dir frontend test && pnpm --dir backend test"
+  }
+}

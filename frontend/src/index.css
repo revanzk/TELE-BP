@@ -1,0 +1,67 @@
+@import "tailwindcss";
+@import "./styles/tokens.css";
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-display);
+    background-color: var(--bp-void);
+    color: var(--bp-ink);
+    min-height: 100%;
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Soft airy clinical frosted backdrop */
+.clinical-sky-bg {
+  background:
+    radial-gradient(circle at 14% 12%, rgba(255, 255, 255, 0.72), transparent 44%),
+    radial-gradient(circle at 86% 18%, rgba(169, 212, 252, 0.45), transparent 46%),
+    radial-gradient(circle at 72% 85%, rgba(188, 222, 252, 0.42), transparent 50%),
+    linear-gradient(145deg, #d7e5f4 0%, #e7f0f9 48%, #d9e7f5 100%);
+  background-attachment: fixed;
+}
+
+.glass-shell {
+  background: rgba(242, 247, 253, 0.68);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 24px 70px rgba(23, 74, 130, 0.11),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.glass-card {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow: 0 8px 28px rgba(24, 78, 136, 0.06);
+}
+
+.glass-card-ocean {
+  background: linear-gradient(168deg, #1f6ec0 0%, #175ba4 52%, #114783 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 18px 42px rgba(17, 71, 131, 0.26);
+}
+
+.pill-blue-active {
+  background: linear-gradient(180deg, #3395fc 0%, #1d78e4 100%);
+  box-shadow: 0 6px 18px rgba(29, 120, 228, 0.30);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

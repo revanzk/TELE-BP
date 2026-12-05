@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.local
+.env.*.local
+coverage/
+*.log
+.agents/
+full_ss.png
+webdesign_clean.webp
+humahologram.webp
+.DS_Store
+Thumbs.db
