@@ -32,10 +32,32 @@ export const CyberArmVisualStateSchema = z.enum([
 ]);
 export type CyberArmVisualState = z.infer<typeof CyberArmVisualStateSchema>;
 
+export const PRESSURE_ACTIVE_MIN_MMHG = 40.0;
+export const PRESSURE_LIMIT_MMHG = 180.0;
+export const PRESSURE_GAUGE_MAX_MMHG = 220.0;
+export const DEFAULT_SKALA_MMHG = 15500.0;
+
+export const Esp32ZoneSchema = z.enum([
+  'standby',
+  'aktif',
+  'artefak_otot',
+  'batas_maks',
+  'sensor_error',
+]);
+export type Esp32Zone = z.infer<typeof Esp32ZoneSchema>;
+
 export const RawTelemetryPayloadSchema = z.object({
   tekanan: z.number().finite(),
   selisih_raw: z.number().finite(),
   batas_tercapai: z.boolean(),
+  osilasi: z.number().finite().optional(),
+  artefak_otot: z.boolean().optional(),
+  sensor_error: z.boolean().optional(),
+  zona: Esp32ZoneSchema.optional(),
+  led_h1: z.boolean().optional(),
+  led_h2: z.boolean().optional(),
+  led_m: z.boolean().optional(),
+  skala_mmhg: z.number().positive().optional(),
   ts: z.number().finite().optional(),
   seq: z.number().int().nonnegative().optional(),
   fw: z.string().min(1).optional(),

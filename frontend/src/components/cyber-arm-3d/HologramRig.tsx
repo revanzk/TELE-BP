@@ -301,7 +301,7 @@ export function HolographicHeartSystem({
     const t = state.clock.elapsedTime;
     const isTriggered = visualState === 'triggered_limit';
     const isActive = visualState === 'active_inflating' || isTriggered;
-    const bpm = isTriggered ? 124 : isActive ? 94 + Math.min(24, pressure * 1.1) : 70;
+    const bpm = isTriggered ? 124 : isActive ? 94 + Math.min(24, pressure * 0.13) : 70;
     const beat = reducedMotion ? 0.25 : computeCardiacBeat(t, bpm);
 
     heartMat.uniforms.uTime.value = t;

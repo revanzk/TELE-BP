@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import uPlot from 'uplot';
 import 'uplot/dist/uPlot.min.css';
+import { PRESSURE_ACTIVE_MIN_MMHG, PRESSURE_LIMIT_MMHG } from '@/lib/types/telemetry';
 import type { RollingPoint } from '@/stores/telemetryStore';
 
 interface PressureChartProps {
@@ -30,7 +31,7 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
         x: { time: false },
         y: {
           auto: false,
-          range: [0, 26],
+          range: [0, 220],
         },
       },
       axes: [
@@ -48,7 +49,7 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
           grid: { stroke: 'rgba(148, 177, 209, 0.28)', width: 1 },
           ticks: { stroke: 'rgba(148, 177, 209, 0.35)' },
           font: '10px JetBrains Mono, monospace',
-          size: 32,
+          size: 34,
           gap: 4,
         },
       ],
@@ -61,10 +62,16 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
           fill: 'rgba(31, 130, 235, 0.12)',
         },
         {
-          label: 'Batas',
-          stroke: 'rgba(224, 32, 87, 0.65)',
+          label: 'Batas 180',
+          stroke: 'rgba(224, 32, 87, 0.7)',
           width: 1.2,
           dash: [5, 5],
+        },
+        {
+          label: 'Zona Aktif 40',
+          stroke: 'rgba(14, 159, 110, 0.45)',
+          width: 1,
+          dash: [3, 5],
         },
       ],
     };
@@ -72,7 +79,8 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
     const initialData: uPlot.AlignedData = [
       [0, 60],
       [null, null],
-      [18, 18],
+      [PRESSURE_LIMIT_MMHG, PRESSURE_LIMIT_MMHG],
+      [PRESSURE_ACTIVE_MIN_MMHG, PRESSURE_ACTIVE_MIN_MMHG],
     ];
 
     const plot = new uPlot(opts, initialData, el);
@@ -102,7 +110,8 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
       plot.setData([
         [0, 60],
         [null, null],
-        [18, 18],
+        [PRESSURE_LIMIT_MMHG, PRESSURE_LIMIT_MMHG],
+        [PRESSURE_ACTIVE_MIN_MMHG, PRESSURE_ACTIVE_MIN_MMHG],
       ]);
       return;
     }
@@ -112,19 +121,21 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
     const xs: number[] = [];
     const ys: number[] = [];
     const limitLine: number[] = [];
+    const activeLine: number[] = [];
 
-    let maxY = 24;
+    let maxY = 220;
     for (const pt of points) {
       const rel = Math.max(0, pt.t - windowStart);
       xs.push(rel);
       ys.push(pt.p);
-      limitLine.push(18);
-      if (pt.p + 4 > maxY) maxY = Math.ceil(pt.p + 4);
+      limitLine.push(PRESSURE_LIMIT_MMHG);
+      activeLine.push(PRESSURE_ACTIVE_MIN_MMHG);
+      if (pt.p + 20 > maxY) maxY = Math.ceil(pt.p + 20);
     }
 
     plot.setScale('x', { min: 0, max: 60 });
     plot.setScale('y', { min: 0, max: maxY });
-    plot.setData([xs, ys, limitLine]);
+    plot.setData([xs, ys, limitLine, activeLine]);
   }, [points]);
 
   return (
@@ -136,7 +147,7 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
         <div className="flex items-baseline gap-2">
           <h2 className="text-xs font-bold text-[#111E2E]">Kurva Tekanan (60 dtk)</h2>
           <span className="hidden text-[10.5px] text-[#6B8096] sm:inline">
-            {isCalibrated ? 'Terkalibrasi' : 'Sensor mentah'} · batas 18.0
+            {isCalibrated ? 'mmHg' : 'Sensor mentah'} · zona aktif 40–179 · batas 180
           </span>
         </div>
         <span className="rounded-full bg-[#EAF3FD] px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">

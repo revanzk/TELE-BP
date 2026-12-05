@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Play, Plug, PlugZap, Sliders, Square, Trash2, Zap } from 'lucide-react';
+import { Play, Plug, PlugZap, RotateCcw, Sliders, Square, Trash2, Zap } from 'lucide-react';
+import { PRESSURE_GAUGE_MAX_MMHG } from '@/lib/types/telemetry';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 
 export function DiagnosticsView() {
@@ -21,6 +22,7 @@ export function DiagnosticsView() {
     triggerSimLimitPulse,
     clearLogs,
     setCalibration,
+    sendZeroCommand,
   } = useTelemetryStore();
 
   const [brokerInput, setBrokerInput] = useState(device.brokerUrl);
@@ -30,7 +32,7 @@ export function DiagnosticsView() {
   const handleApplyCalibration = () => {
     const val = Number(calInput);
     if (Number.isFinite(val) && val > 0) {
-      setCalibration(val, val !== 1);
+      setCalibration(val, true);
     }
   };
 
@@ -121,7 +123,7 @@ export function DiagnosticsView() {
               className="inline-flex items-center gap-1.5 rounded-full border border-[#F8BBD0] bg-[#FFF0F5] px-4 py-2 text-xs font-semibold text-[#D4174E] hover:bg-[#FFE3EC]"
             >
               <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Trigger Batas (3 dtk)</span>
+              <span>Trigger ≥180 mmHg (3 dtk)</span>
             </button>
           </div>
 
@@ -130,7 +132,12 @@ export function DiagnosticsView() {
               <div className="flex items-center justify-between text-xs">
                 <span className="inline-flex items-center gap-1.5 font-medium text-[#566B82]">
                   <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
-                  Kontrol Tekanan Manual
+                  <span>
+                    Kontrol Tekanan Manual:{' '}
+                    <strong className="font-mono-tabular text-[#186EC8]">
+                      {(simManualMode ? simManualPressure : latestReading?.tekanan ?? 0).toFixed(1)} mmHg
+                    </strong>
+                  </span>
                 </span>
                 {simManualMode && (
                   <button
@@ -145,36 +152,51 @@ export function DiagnosticsView() {
               <input
                 type="range"
                 min={0}
-                max={24}
-                step={0.5}
+                max={PRESSURE_GAUGE_MAX_MMHG}
+                step={1}
                 value={simManualMode ? simManualPressure : latestReading?.tekanan ?? 0}
                 onChange={(e) => setManualSimPressure(Number(e.target.value))}
                 className="mt-2 w-full accent-[#1F82EB]"
-                aria-label="Atur tekanan simulasi manual"
+                aria-label="Atur tekanan simulasi manual dalam mmHg"
               />
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap items-end gap-2 border-t border-[#DCE8F4] pt-3.5">
-            <label className="text-xs">
-              <span className="font-medium text-[#566B82]">Faktor Kalibrasi Referensi</span>
-              <input
-                type="number"
-                step="0.01"
-                min="0.1"
-                value={calInput}
-                onChange={(e) => setCalInput(e.target.value)}
-                className="mt-1 block w-32 rounded-xl border border-[#D3E2F2] bg-white px-3 py-1.5 font-mono-tabular text-xs text-[#111E2E]"
-              />
-            </label>
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-[#DCE8F4] pt-3.5">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="text-xs">
+                <span className="font-medium text-[#566B82]">Trim Kalibrasi (ESP32 SKALA 15500)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0.1"
+                  value={calInput}
+                  onChange={(e) => setCalInput(e.target.value)}
+                  className="mt-1 block w-32 rounded-xl border border-[#D3E2F2] bg-white px-3 py-1.5 font-mono-tabular text-xs text-[#111E2E]"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleApplyCalibration}
+                className="rounded-full border border-[#D3E2F2] bg-white px-4 py-1.5 text-xs font-semibold text-[#186EC8] hover:bg-[#EAF3FD]"
+              >
+                Terapkan
+              </button>
+            </div>
+
             <button
               type="button"
-              onClick={handleApplyCalibration}
-              className="rounded-full border border-[#D3E2F2] bg-white px-4 py-1.5 text-xs font-semibold text-[#186EC8] hover:bg-[#EAF3FD]"
+              onClick={sendZeroCommand}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#BBDDFB] bg-[#EAF3FD] px-3.5 py-1.5 text-xs font-semibold text-[#146FD1] hover:bg-[#D8EBFC]"
+              title="Kirim perintah zero ke ESP32 (telebp/{deviceId}/cmd)"
             >
-              Terapkan
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Kalibrasi Nol ESP32 (0.0 mmHg)</span>
             </button>
           </div>
+          <p className="mt-2 text-[11px] text-[#60768D]">
+            ESP32 mengirim tekanan langsung dalam mmHg (<code className="font-mono-tabular">SKALA_MMHG = 15500.0</code>), sehingga pengali web default adalah <code className="font-mono-tabular">1.00×</code>.
+          </p>
         </section>
       </div>
 

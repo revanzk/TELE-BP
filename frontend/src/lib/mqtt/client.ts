@@ -70,6 +70,14 @@ export class TeleBpMqttClient {
     this.client = client;
   }
 
+  publishCommand(deviceId: string, command: string): boolean {
+    if (!this.client || !this.client.connected) {
+      return false;
+    }
+    this.client.publish(`telebp/${deviceId}/cmd`, command, { qos: 0 });
+    return true;
+  }
+
   disconnect(): void {
     if (this.client) {
       try {

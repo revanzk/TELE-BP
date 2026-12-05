@@ -188,7 +188,7 @@ export function HistoryView() {
                     points={selected.samples
                       .map((s, idx) => {
                         const x = (idx / Math.max(1, selected.samples.length - 1)) * 390 + 5;
-                        const maxP = Math.max(24, selected.peakPressure + 2);
+                        const maxP = Math.max(220, selected.peakPressure + 15);
                         const y = 120 - (Math.max(0, s.p) / maxP) * 110;
                         return `${x.toFixed(1)},${y.toFixed(1)}`;
                       })
@@ -206,7 +206,7 @@ export function HistoryView() {
               <div className="rounded-2xl bg-[#EEF5FC] p-3">
                 <span className="text-[#60768D]">Puncak Tekanan</span>
                 <p className="mt-0.5 font-mono-tabular text-base font-bold text-[#186EC8]">
-                  {selected.peakPressure.toFixed(1)}
+                  {selected.peakPressure.toFixed(1)} mmHg
                 </p>
               </div>
               <div className="rounded-2xl bg-[#EEF5FC] p-3">

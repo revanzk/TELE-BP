@@ -1,17 +1,24 @@
 import {
   Activity,
   AlertOctagon,
+  AlertTriangle,
   ArrowUpRight,
   Check,
-  Gauge,
+  Cpu,
   Radio,
-  ShieldCheck,
 } from 'lucide-react';
-import type { CyberArmVisualState, TelemetryReading } from '@/lib/types/telemetry';
+import {
+  PRESSURE_ACTIVE_MIN_MMHG,
+  PRESSURE_GAUGE_MAX_MMHG,
+  PRESSURE_LIMIT_MMHG,
+  type CyberArmVisualState,
+  type TelemetryReading,
+} from '@/lib/types/telemetry';
 
 interface LiveReadoutProps {
   reading: TelemetryReading | null;
   isCalibrated: boolean;
+  calibrationFactor?: number;
   visualState: CyberArmVisualState;
   messageRateHz: number;
   deviceOnline: boolean;
@@ -21,6 +28,7 @@ interface LiveReadoutProps {
 export function LiveReadout({
   reading,
   isCalibrated,
+  calibrationFactor = 1.0,
   visualState,
   messageRateHz,
   deviceOnline,
@@ -28,49 +36,63 @@ export function LiveReadout({
 }: LiveReadoutProps) {
   const numericPressure = reading ? Math.max(0, reading.tekanan) : 0;
   const pressureValue = reading ? reading.tekanan.toFixed(1) : '--.-';
-  const unitLabel = isCalibrated ? 'mmHg' : 'unit sensor';
+  const unitLabel = isCalibrated
+    ? calibrationFactor !== 1
+      ? 'mmHg (trim)'
+      : 'mmHg'
+    : 'unit sensor';
   const isTriggered = visualState === 'triggered_limit';
+  const isSensorError = Boolean(reading?.sensor_error);
+  const isMuscleArtifact = Boolean(reading?.artefak_otot);
 
-  // Map pressure [0..22] smoothly onto the semi-circular arc gauge
-  const ratio = Math.min(1, Math.max(0, numericPressure / 22));
+  // Map pressure [0..220 mmHg] smoothly onto the semi-circular arc gauge
+  const ratio = Math.min(1, Math.max(0, numericPressure / PRESSURE_GAUGE_MAX_MMHG));
   const arcRadius = 74;
   const arcLength = Math.PI * arcRadius;
   const dashOffset = arcLength * (1 - (reading ? Math.max(0.06, ratio) : 0.12));
 
-  const statusPillLabel = isTriggered
-    ? 'Batas Tercapai'
-    : visualState === 'active_inflating'
-      ? 'Mengembang'
-      : visualState === 'signal_degraded'
-        ? 'Sinyal Terganggu'
-        : deviceOnline
-          ? 'Siaga Aktif'
-          : 'Standby';
+  const statusPillLabel = isSensorError
+    ? 'Error HX710B'
+    : isTriggered
+      ? 'Batas ≥180'
+      : isMuscleArtifact
+        ? 'Artefak Otot'
+        : numericPressure >= PRESSURE_ACTIVE_MIN_MMHG
+          ? 'Zona Aktif'
+          : deviceOnline
+            ? 'Standby'
+            : 'Offline';
+
+  // Exact hardware 3-LED mirror (H1 green, H2 green, M red)
+  const ledH1 = reading?.led_h1 ?? (deviceOnline && !isSensorError && !isTriggered);
+  const ledH2 =
+    reading?.led_h2 ??
+    (deviceOnline &&
+      !isSensorError &&
+      !isTriggered &&
+      !isMuscleArtifact &&
+      numericPressure >= PRESSURE_ACTIVE_MIN_MMHG);
+  const ledM =
+    reading?.led_m ?? (deviceOnline && (isSensorError || isTriggered || isMuscleArtifact));
 
   const statusRows = [
     {
       icon: Radio,
       label: 'Status Alat',
       value: deviceOnline ? 'Aktif' : 'Offline',
-      ok: deviceOnline,
+      ok: deviceOnline && !isSensorError,
     },
     {
       icon: Activity,
-      label: 'Sensor HX710B',
+      label: 'Osilasi Nadi',
+      value: reading ? `${(reading.osilasi ?? 0).toFixed(1)} ×10` : '0.0 ×10',
+      ok: Boolean(reading) && !isMuscleArtifact,
+    },
+    {
+      icon: Cpu,
+      label: 'Raw HX710B',
       value: reading ? reading.selisih_raw.toLocaleString('id-ID') : 'Siap',
-      ok: Boolean(reading),
-    },
-    {
-      icon: Gauge,
-      label: 'Kalibrasi',
-      value: isCalibrated ? 'Referensi' : 'Mentah',
-      ok: isCalibrated,
-    },
-    {
-      icon: ShieldCheck,
-      label: 'Batas Trigger',
-      value: isTriggered ? 'TERPICU' : 'Normal',
-      ok: !isTriggered,
+      ok: Boolean(reading) && !isSensorError,
     },
   ];
 
@@ -159,21 +181,43 @@ export function LiveReadout({
         </div>
       </div>
 
-      {/* Synchronized Stop-Pumping Alert OR Compact Status Rows */}
+      {/* Synchronized ESP32 Alerts (Sensor Error / Muscle Artifact / 180 mmHg Limit) */}
       <div className="mt-1.5 space-y-1">
-        {isTriggered ? (
+        {isSensorError ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-white/35 bg-white/16 p-2 text-[10.5px] leading-relaxed text-white"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FFD166]" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Error Sensor HX710B</p>
+              <p className="text-white/85">Cek kabel pin SCK 19 / OUT 18 di ESP32.</p>
+            </div>
+          </div>
+        ) : isMuscleArtifact ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[#FFD166]/45 bg-[#FFD166]/18 p-2 text-[10.5px] leading-relaxed text-white"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FFD166]" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Artefak Otot / Gerakan Lengan</p>
+              <p className="text-white/85">Tenangkan lengan agar osilasi nadi terbaca akurat.</p>
+            </div>
+          </div>
+        ) : isTriggered || numericPressure >= PRESSURE_LIMIT_MMHG ? (
           <div
             role="alert"
             className="rounded-xl border border-white/30 bg-white/14 p-2 text-[10.5px] leading-relaxed text-white"
           >
-            <p className="font-semibold">Berhenti Memompa — Batas Tercapai</p>
+            <p className="font-semibold">Batas 180 mmHg Tercapai — Berhenti Memompa</p>
             <p className="mt-0.5 text-white/85">
-              Selaras dengan LED alat. Lepaskan katup perlahan untuk merekam kurva penurunan.
+              Selaras dengan LED merah ESP32. Buka katup perlahan untuk penurunan.
             </p>
           </div>
         ) : (
           <p className="text-[10px] font-medium text-white/65">
-            Telemetri sensor · pembaruan realtime
+            Telemetri ESP32 · aktif 40–179 mmHg · batas 180
           </p>
         )}
 
@@ -193,6 +237,37 @@ export function LiveReadout({
               </span>
             </div>
           ))}
+
+          {/* 4th row: Live 3-LED Physical Hardware Mirror (H1, H2, M) */}
+          <div className="flex items-center justify-between rounded-xl bg-white/12 px-2.5 py-1 text-[11px] backdrop-blur-sm">
+            <span className="text-white/90">LED ESP32</span>
+            <div className="flex items-center gap-2 font-mono-tabular text-[10px] font-semibold">
+              <span className="inline-flex items-center gap-1 text-white/90" title="LED Hijau 1 (Pin 22)">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    ledH1 ? 'bg-[#34F59C] shadow-[0_0_6px_#34F59C]' : 'bg-white/25'
+                  }`}
+                />
+                H1
+              </span>
+              <span className="inline-flex items-center gap-1 text-white/90" title="LED Hijau 2 (Pin 23)">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    ledH2 ? 'bg-[#34F59C] shadow-[0_0_6px_#34F59C]' : 'bg-white/25'
+                  }`}
+                />
+                H2
+              </span>
+              <span className="inline-flex items-center gap-1 text-white/90" title="LED Merah (Pin 21)">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    ledM ? 'bg-[#FF3B6B] shadow-[0_0_7px_#FF3B6B]' : 'bg-white/25'
+                  }`}
+                />
+                M
+              </span>
+            </div>
+          </div>
         </div>
       </div>
     </section>

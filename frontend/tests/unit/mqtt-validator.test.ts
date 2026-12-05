@@ -52,4 +52,35 @@ describe('validateTelemetryPayload', () => {
       expect(res.error).toContain('Skema payload tidak sesuai');
     }
   });
+
+  it('accepts full ESP32 HX710B mmHg + LED + oscillation JSON payload', () => {
+    const raw = JSON.stringify({
+      tekanan: 142.5,
+      selisih_raw: 2208750,
+      osilasi: 11.4,
+      batas_tercapai: false,
+      artefak_otot: false,
+      sensor_error: false,
+      zona: 'aktif',
+      led_h1: true,
+      led_h2: true,
+      led_m: false,
+      skala_mmhg: 15500.0,
+      ts: 123456,
+      seq: 42,
+      fw: '1.0.0-esp32',
+    });
+    const res = validateTelemetryPayload(raw, 41, 1700000001000);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.lostPackets).toBe(0);
+      expect(res.reading.tekanan).toBe(142.5);
+      expect(res.reading.osilasi).toBe(11.4);
+      expect(res.reading.zona).toBe('aktif');
+      expect(res.reading.led_h1).toBe(true);
+      expect(res.reading.led_h2).toBe(true);
+      expect(res.reading.led_m).toBe(false);
+      expect(res.reading.skala_mmhg).toBe(15500.0);
+    }
+  });
 });

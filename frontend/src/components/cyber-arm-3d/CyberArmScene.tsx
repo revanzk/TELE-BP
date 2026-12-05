@@ -245,7 +245,7 @@ function ReactiveCuff3D({
 }) {
   const cuffRef = useRef<THREE.Group>(null);
   const shockwaveRef = useRef<THREE.Mesh>(null);
-  const normalizedPressure = useMemo(() => Math.min(1.25, Math.max(0, pressure / 20)), [pressure]);
+  const normalizedPressure = useMemo(() => Math.min(1.25, Math.max(0, pressure / 180)), [pressure]);
   const accent = STATE_ACCENT[visualState];
   const accentColor = useMemo(() => new THREE.Color(accent.color), [accent.color]);
 
@@ -443,7 +443,7 @@ function Full360HumanGlb({
 
   const accent = STATE_ACCENT[visualState];
   const accentColor = useMemo(() => new THREE.Color(accent.color), [accent.color]);
-  const normalizedPressure = useMemo(() => Math.min(1.25, Math.max(0, pressure / 20)), [pressure]);
+  const normalizedPressure = useMemo(() => Math.min(1.25, Math.max(0, pressure / 180)), [pressure]);
 
   // Exact 3D forearm arterial path matched to the active 3D model preset
   const forearmCurve = useMemo(
@@ -470,7 +470,7 @@ function Full360HumanGlb({
 
     // Animate translucent hologram shader uniforms synced to live telemetry & heartbeat
     if (holoBodyMat) {
-      const bpm = isTriggered ? 124 : isActive ? 94 + Math.min(24, pressure * 1.1) : 70;
+      const bpm = isTriggered ? 124 : isActive ? 94 + Math.min(24, pressure * 0.13) : 70;
       const beat = reducedMotion ? 0.15 : computeCardiacBeat(t, bpm);
       holoBodyMat.uniforms.uTime.value = reducedMotion ? 0 : t;
       holoBodyMat.uniforms.uPulse.value = beat;

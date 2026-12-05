@@ -58,7 +58,7 @@ function HumanArmFallback2D({
   pressure: number;
   visualState: CyberArmVisualState;
 }) {
-  const pct = Math.min(100, Math.max(0, (pressure / 22) * 100));
+  const pct = Math.min(100, Math.max(0, (pressure / 220) * 100));
   const accent =
     visualState === 'triggered_limit'
       ? '#FF2A5F'
@@ -86,7 +86,7 @@ function HumanArmFallback2D({
         style={{ filter: `drop-shadow(0 0 18px ${accent}66)` }}
       />
       <p className="mt-3 font-mono-tabular text-xs text-[#8BA0B8]">
-        Mode 2D Fallback · Tekanan {pressure.toFixed(1)} ({Math.round(pct)}%)
+        Mode 2D Fallback · Tekanan {pressure.toFixed(1)} mmHg ({Math.round(pct)}%)
       </p>
     </div>
   );

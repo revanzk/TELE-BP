@@ -14,6 +14,7 @@ import {
   Square,
   Wind,
 } from 'lucide-react';
+import { PRESSURE_ACTIVE_MIN_MMHG, PRESSURE_LIMIT_MMHG } from '@/lib/types/telemetry';
 import { CyberArmViewport } from '@/components/cyber-arm-3d/CyberArmViewport';
 import { LiveReadout } from '@/components/telemetry/LiveReadout';
 import { PressureChart } from '@/components/telemetry/PressureChart';
@@ -83,26 +84,31 @@ export function LiveDashboardPage({
       return {
         peak: latestReading?.tekanan ?? 0,
         avg: latestReading?.tekanan ?? 0,
-        series: [3, 6, 5, 11, 8, 12, 9, 10],
+        series: [12, 48, 86, 124, 156, 142, 98, 64],
+        oscSeries: [0.2, 2.4, -4.1, 6.8, -5.2, 3.6, -1.8, 0.5],
       };
     }
     let peak = 0;
     let sum = 0;
     const series: number[] = [];
+    const oscSeries: number[] = [];
     for (const pt of rollingPoints) {
       if (pt.p > peak) peak = pt.p;
       sum += pt.p;
       series.push(pt.p);
+      oscSeries.push(pt.osc ?? 0);
     }
     return {
       peak,
       avg: sum / rollingPoints.length,
       series,
+      oscSeries,
     };
   }, [rollingPoints, latestReading]);
 
   const isOnline = device.deviceOnline || simulationActive;
   const isTriggered = visualState === 'triggered_limit';
+  const currentPressure = latestReading?.tekanan ?? 0;
   const unitShort = device.isCalibrated ? 'mmHg' : 'unit';
 
   const handlePromptSubmit = (e: React.FormEvent) => {
@@ -189,6 +195,7 @@ export function LiveDashboardPage({
               <LiveReadout
                 reading={latestReading}
                 isCalibrated={device.isCalibrated}
+                calibrationFactor={device.calibrationFactor}
                 visualState={visualState}
                 messageRateHz={messageRateHz}
                 deviceOnline={isOnline}
@@ -213,12 +220,12 @@ export function LiveDashboardPage({
                       <span className="text-[10.5px] font-medium text-[#7A90A6]">{unitShort}</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          stats.peak >= 18
+                          stats.peak >= PRESSURE_LIMIT_MMHG
                             ? 'bg-[#FFE4EC] text-[#D4174E]'
                             : 'bg-[#DFF5EC] text-[#0E8A5F]'
                         }`}
                       >
-                        {stats.peak >= 18 ? 'Melewati Batas' : 'Normal'}
+                        {stats.peak >= PRESSURE_LIMIT_MMHG ? 'Melewati 180' : 'Normal'}
                       </span>
                     </div>
                   </div>
@@ -229,41 +236,44 @@ export function LiveDashboardPage({
                 </div>
               </div>
 
-              {/* Card 2: Telemetry Rate (Violet Wave Accent) */}
+              {/* Card 2: Oscillometric Pulse AC Signal (Violet Wave Accent) */}
               <div className="glass-card flex items-center justify-between gap-2.5 rounded-[18px] px-3 py-2">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#EFE9FF] text-[#7B4CE2]">
                     <Wind className="h-4 w-4" aria-hidden="true" />
                   </div>
                   <div>
-                    <p className="text-[11px] font-medium text-[#60768D]">Laju Telemetri</p>
+                    <p className="text-[11px] font-medium text-[#60768D]">Osilasi Nadi (AC)</p>
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono-tabular text-base font-bold text-[#111E2E]">
-                        {messageRateHz.toFixed(1)}
+                        {(latestReading?.osilasi ?? 0).toFixed(1)}
                       </span>
-                      <span className="text-[10.5px] font-medium text-[#7A90A6]">Hz</span>
+                      <span className="text-[10.5px] font-medium text-[#7A90A6]">×10</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          isOnline
-                            ? 'bg-[#DFF5EC] text-[#0E8A5F]'
-                            : 'bg-[#EEF3F9] text-[#60768D]'
+                          latestReading?.artefak_otot
+                            ? 'bg-[#FEF2DC] text-[#B36B00]'
+                            : isOnline
+                              ? 'bg-[#DFF5EC] text-[#0E8A5F]'
+                              : 'bg-[#EEF3F9] text-[#60768D]'
                         }`}
                       >
-                        {isOnline ? 'Stabil' : 'Standby'}
+                        {latestReading?.artefak_otot
+                          ? 'Artefak Otot'
+                          : isOnline
+                            ? 'Stabil'
+                            : 'Standby'}
                       </span>
                     </div>
                   </div>
                 </div>
                 <div className="flex flex-col items-end">
-                  <MiniSparkline
-                    values={isOnline ? [3.8, 4.0, 4.1, 3.9, 4.0, 4.0, 4.1, 4.0] : [0, 0.2, 0.1, 0.2, 0]}
-                    stroke="#8B5CF6"
-                  />
-                  <span className="text-[10px] text-[#7A90A6]">Target · 4.0 Hz</span>
+                  <MiniSparkline values={stats.oscSeries} stroke="#8B5CF6" />
+                  <span className="text-[10px] text-[#7A90A6]">{messageRateHz.toFixed(1)} Hz · ESP32</span>
                 </div>
               </div>
 
-              {/* Card 3: Cuff Inflation State (Sky-Blue Droplet Accent) */}
+              {/* Card 3: Cuff Pressure & Active Zone (Sky-Blue Droplet Accent) */}
               <div className="glass-card flex items-center justify-between gap-2.5 rounded-[18px] px-3 py-2">
                 <div className="flex items-center gap-2.5">
                   <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#E2F1FF] text-[#1D82EB]">
@@ -273,30 +283,36 @@ export function LiveDashboardPage({
                     <p className="text-[11px] font-medium text-[#60768D]">Tekanan Manset</p>
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono-tabular text-base font-bold text-[#111E2E]">
-                        {latestReading ? latestReading.tekanan.toFixed(1) : '0.0'}
+                        {currentPressure.toFixed(1)}
                       </span>
-                      <span className="text-[10.5px] font-medium text-[#7A90A6]">/ 18.0</span>
+                      <span className="text-[10.5px] font-medium text-[#7A90A6]">/ 180 {unitShort}</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          isTriggered
-                            ? 'bg-[#FFE4EC] text-[#D4174E]'
-                            : visualState === 'active_inflating'
-                              ? 'bg-[#E2F1FF] text-[#146FD1]'
-                              : 'bg-[#DFF5EC] text-[#0E8A5F]'
+                          latestReading?.sensor_error || latestReading?.artefak_otot
+                            ? 'bg-[#FEF2DC] text-[#B36B00]'
+                            : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                              ? 'bg-[#FFE4EC] text-[#D4174E]'
+                              : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
+                                ? 'bg-[#E2F1FF] text-[#146FD1]'
+                                : 'bg-[#DFF5EC] text-[#0E8A5F]'
                         }`}
                       >
-                        {isTriggered
-                          ? 'Terpicu'
-                          : visualState === 'active_inflating'
-                            ? 'Inflasi'
-                            : 'Normal'}
+                        {latestReading?.sensor_error
+                          ? 'Error Sensor'
+                          : latestReading?.artefak_otot
+                            ? 'Artefak'
+                            : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                              ? 'Batas ≥180'
+                              : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
+                                ? 'Aktif 40-179'
+                                : 'Standby <40'}
                       </span>
                     </div>
                   </div>
                 </div>
                 <div className="flex flex-col items-end">
                   <MiniSparkline values={stats.series} stroke="#1F82EB" />
-                  <span className="text-[10px] text-[#7A90A6]">Sensor HX710B</span>
+                  <span className="text-[10px] text-[#7A90A6]">HX710B · 15.5k</span>
                 </div>
               </div>
 
@@ -340,20 +356,26 @@ export function LiveDashboardPage({
                 <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FFE4EC] text-[#D92D63]">
                   <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                 </div>
-                <span className="text-[11px] font-semibold text-[#3C5269]">Ambang Batas</span>
+                <span className="text-[11px] font-semibold text-[#3C5269]">Batas Maksimal</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
-                <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">18.0</span>
+                <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">180.0</span>
                 <span className="text-[11px] text-[#6B8096]">{unitShort}</span>
               </div>
               <span
                 className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                  isTriggered
+                  isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
                     ? 'bg-[#FFE4EC] text-[#D4174E]'
-                    : 'bg-[#FFE9F0] text-[#C8285B]'
+                    : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
+                      ? 'bg-[#E2F1FF] text-[#146FD1]'
+                      : 'bg-[#DFF5EC] text-[#0E8A5F]'
                 }`}
               >
-                {isTriggered ? 'Terpicu!' : 'Dalam Rentang'}
+                {isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                  ? 'Terpicu ≥180!'
+                  : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
+                    ? 'Aktif 40–179'
+                    : 'Siaga <40'}
               </span>
             </div>
 

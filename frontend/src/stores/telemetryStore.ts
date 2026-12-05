@@ -1,19 +1,24 @@
 import { create } from 'zustand';
 import { TeleBpMqttClient } from '@/lib/mqtt/client';
 import { validateTelemetryPayload } from '@/lib/mqtt/validator';
-import type {
-  ConnectionStatus,
-  CyberArmVisualState,
-  DeviceState,
-  DiagnosticCategory,
-  DiagnosticLevel,
-  DiagnosticLog,
-  TelemetryReading,
+import {
+  DEFAULT_SKALA_MMHG,
+  PRESSURE_ACTIVE_MIN_MMHG,
+  PRESSURE_LIMIT_MMHG,
+  type ConnectionStatus,
+  type CyberArmVisualState,
+  type DeviceState,
+  type DiagnosticCategory,
+  type DiagnosticLevel,
+  type DiagnosticLog,
+  type Esp32Zone,
+  type TelemetryReading,
 } from '@/lib/types/telemetry';
 
 export interface RollingPoint {
   t: number; // epoch seconds for uPlot
-  p: number; // calibrated or raw pressure
+  p: number; // pressure in mmHg (or calibrated trim)
+  osc?: number; // AC arterial oscillation x10 from ESP32
   limit: boolean;
 }
 
@@ -61,6 +66,7 @@ interface TelemetryStoreState {
   ingestRawPayload: (rawText: string) => void;
   clearLogs: () => void;
   setCalibration: (factor: number, isCalibrated: boolean) => void;
+  sendZeroCommand: () => void;
 }
 
 function makeLog(
@@ -86,8 +92,20 @@ function computeVisualState(
 ): CyberArmVisualState {
   if (!deviceOnline && !simulationActive) return 'offline';
   if (!reading) return 'standby';
-  if (reading.batas_tercapai) return 'triggered_limit';
-  if (reading.tekanan > 1.5) return 'active_inflating';
+  if (
+    reading.sensor_error ||
+    reading.artefak_otot ||
+    reading.zona === 'sensor_error' ||
+    reading.zona === 'artefak_otot'
+  ) {
+    return 'signal_degraded';
+  }
+  if (reading.batas_tercapai || reading.tekanan >= PRESSURE_LIMIT_MMHG) {
+    return 'triggered_limit';
+  }
+  if (reading.tekanan >= PRESSURE_ACTIVE_MIN_MMHG || reading.zona === 'aktif') {
+    return 'active_inflating';
+  }
   return 'standby';
 }
 
@@ -113,19 +131,29 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       const appended: RollingPoint[] = batch.map((r) => ({
         t: r.receivedAt / 1000,
         p: Number((r.tekanan * factor).toFixed(2)),
+        osc: r.osilasi ?? 0,
         limit: r.batas_tercapai,
       }));
 
       const nextPoints = [...state.rollingPoints, ...appended].filter((pt) => pt.t >= cutoff);
       const last = batch[batch.length - 1];
+      const scaledLast: TelemetryReading = {
+        ...last,
+        tekanan: Number((last.tekanan * factor).toFixed(2)),
+      };
       const recent1s = nextPoints.filter((pt) => pt.t >= nowSec - 1).length;
       const deviceOnline = state.device.lwtStatus !== 'offline';
 
+      const extraLogs: DiagnosticLog[] = [];
+      if (last.sensor_error && !state.latestReading?.sensor_error) {
+        extraLogs.push(makeLog('error', 'device', 'ESP32 melaporkan error sensor HX710B (cek pin SCK 19 / OUT 18)'));
+      }
+      if (last.artefak_otot && !state.latestReading?.artefak_otot) {
+        extraLogs.push(makeLog('warn', 'device', 'Terdeteksi artefak kontraksi otot / gerakan lengan'));
+      }
+
       return {
-        latestReading: {
-          ...last,
-          tekanan: Number((last.tekanan * factor).toFixed(2)),
-        },
+        latestReading: scaledLast,
         rollingPoints: nextPoints,
         messageRateHz: recent1s,
         device: {
@@ -134,7 +162,8 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           lastSeenAt: last.receivedAt,
           firmwareVersion: last.fw ?? state.device.firmwareVersion,
         },
-        visualState: computeVisualState(deviceOnline, last, state.simulationActive),
+        visualState: computeVisualState(deviceOnline, scaledLast, state.simulationActive),
+        logs: extraLogs.length > 0 ? [...extraLogs, ...state.logs].slice(0, MAX_LOG_ENTRIES) : state.logs,
       };
     });
   };
@@ -169,7 +198,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       lwtStatus: 'unknown',
       lastSeenAt: null,
       firmwareVersion: null,
-      isCalibrated: false,
+      isCalibrated: true,
       calibrationFactor: 1.0,
     },
     latestReading: null,
@@ -315,48 +344,84 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           connectionStatus: 'connected',
           deviceOnline: true,
           lwtStatus: 'online',
-          firmwareVersion: '0.2.0-sim',
+          firmwareVersion: '1.0.0-esp32-sim',
         },
       }));
-      pushLog(makeLog('info', 'device', 'Mode Simulasi 4 Hz diaktifkan (kurva inflasi/deflasi)'));
+      pushLog(
+        makeLog(
+          'info',
+          'device',
+          'Mode Simulasi 4 Hz diaktifkan (skala ESP32 0–205 mmHg · zona aktif 40–179 · batas 180)',
+        ),
+      );
 
       simTimer = setInterval(() => {
         let pressure: number;
+        let osilasi: number;
         if (manualPumpTarget !== null) {
           // Smoothly track manual slider/button target with realistic sensor micro-oscillation
-          const jitter = Math.sin(Date.now() / 120) * 0.25;
+          const jitter = Math.sin(Date.now() / 120) * 1.4;
           pressure = Math.max(0, manualPumpTarget + jitter);
+          osilasi =
+            pressure >= PRESSURE_ACTIVE_MIN_MMHG ? Math.sin(Date.now() / 180) * 11.5 : 0.3;
         } else {
-          // 16-second realistic pump-up -> trigger -> slow deflation cycle at 4 Hz (64 steps)
+          // 16-second realistic pump-up -> 180 mmHg trigger -> slow deflation cycle at 4 Hz (64 steps)
           const cycle = simPhase % 64;
           if (cycle < 22) {
-            // Manual pumping steps
-            const stepBump = cycle % 3 === 0 ? 1.1 : 0.45;
-            pressure = Math.min(22, (cycle / 22) * 20.5 + stepBump);
+            // Manual pumping steps 0 -> 196 mmHg
+            const stepBump = cycle % 3 === 0 ? 9.5 : 4.0;
+            pressure = Math.min(202, (cycle / 22) * 188 + stepBump);
+            osilasi = (cycle % 3 === 0 ? 12.5 : 4.2) * (cycle / 22);
           } else if (cycle < 28) {
-            // Peak & batas_tercapai hold
-            pressure = 21.2 + Math.sin(cycle) * 0.4;
+            // Peak & batas_tercapai hold (190..198 mmHg)
+            pressure = 194 + Math.sin(cycle) * 3.5;
+            osilasi = Math.sin(cycle * 1.7) * 8.5;
           } else if (cycle < 56) {
-            // Controlled deflation with subtle oscillometric pulse ripple
+            // Controlled deflation 192 -> 12 mmHg with arterial oscillometric waveform
             const progress = (cycle - 28) / 28;
-            const pulse = Math.sin(cycle * 1.9) * 0.45 * Math.sin(progress * Math.PI);
-            pressure = Math.max(0.8, 21.0 * (1 - progress) + pulse);
+            const pulse = Math.sin(cycle * 2.1) * 18.0 * Math.sin(progress * Math.PI);
+            pressure = Math.max(8.0, 192.0 * (1 - progress) + pulse * 0.12);
+            osilasi = pulse;
           } else {
-            // Resting baseline
-            pressure = 0.6 + Math.random() * 0.2;
+            // Resting baseline < 2 mmHg (auto-zero zone)
+            pressure = 0.4 + Math.random() * 0.8;
+            osilasi = Math.sin(cycle) * 0.4;
           }
           simPhase += 1;
         }
 
-        const clamped = Number(pressure.toFixed(2));
-        const limitReached = clamped >= 18.0;
+        const clamped = Number(pressure.toFixed(1));
+        const oscRounded = Number(osilasi.toFixed(1));
+        const limitReached = clamped >= PRESSURE_LIMIT_MMHG;
+        const artefakOtot =
+          clamped > PRESSURE_ACTIVE_MIN_MMHG && Math.abs(oscRounded) > 35.0;
+        const zona: Esp32Zone = limitReached
+          ? 'batas_maks'
+          : artefakOtot
+            ? 'artefak_otot'
+            : clamped >= PRESSURE_ACTIVE_MIN_MMHG
+              ? 'aktif'
+              : 'standby';
+
+        const ledH1 = !limitReached;
+        const ledH2 = !limitReached && !artefakOtot && clamped >= PRESSURE_ACTIVE_MIN_MMHG;
+        const ledM = limitReached ? simPhase % 2 === 0 : artefakOtot;
+
         const payload = JSON.stringify({
           tekanan: clamped,
-          selisih_raw: Math.round(clamped * 3500),
+          selisih_raw: Math.round(clamped * DEFAULT_SKALA_MMHG),
+          osilasi: oscRounded,
           batas_tercapai: limitReached,
+          artefak_otot: artefakOtot,
+          sensor_error: false,
+          zona,
+          led_h1: ledH1,
+          led_h2: ledH2,
+          led_m: ledM,
+          skala_mmhg: DEFAULT_SKALA_MMHG,
           ts: Date.now(),
           seq: simSeq++,
-          fw: '0.2.0-sim',
+          fw: '1.0.0-esp32-sim',
         });
         get().ingestRawPayload(payload);
       }, 250);
@@ -394,10 +459,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       if (!get().simulationActive) {
         get().startSimulation();
       }
-      manualPumpTarget = 21.5;
-      set({ simManualMode: true, simManualPressure: 21.5 });
+      manualPumpTarget = 192.0;
+      set({ simManualMode: true, simManualPressure: 192.0 });
       setTimeout(() => {
-        if (manualPumpTarget === 21.5) {
+        if (manualPumpTarget === 192.0) {
           manualPumpTarget = null;
           set({ simManualMode: false });
         }
@@ -419,10 +484,38 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           'info',
           'device',
           isCalibrated
-            ? `Faktor kalibrasi diterapkan (${factor.toFixed(3)}×)`
-            : 'Kalibrasi direset ke nilai mentah (belum terkalibrasi)',
+            ? `Faktor trim kalibrasi diterapkan (${factor.toFixed(3)}×)`
+            : 'Kalibrasi dikembalikan ke nilai langsung ESP32 (1.00×)',
         ),
       );
+    },
+
+    sendZeroCommand: () => {
+      const { device, simulationActive } = get();
+      if (simulationActive) {
+        manualPumpTarget = 0;
+        set({ simManualMode: false, simManualPressure: 0 });
+        pushLog(makeLog('info', 'device', 'Simulasi: titik nol direset ke 0.0 mmHg'));
+        return;
+      }
+      const sent = mqttClient.publishCommand(device.deviceId, 'zero');
+      if (sent) {
+        pushLog(
+          makeLog(
+            'info',
+            'device',
+            `Perintah kalibrasi nol (0.0 mmHg) dikirim ke telebp/${device.deviceId}/cmd`,
+          ),
+        );
+      } else {
+        pushLog(
+          makeLog(
+            'warn',
+            'mqtt',
+            'Gagal kirim kalibrasi nol: broker MQTT belum terhubung ke perangkat',
+          ),
+        );
+      }
     },
   };
 });
