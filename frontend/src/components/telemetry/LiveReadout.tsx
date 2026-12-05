@@ -44,6 +44,7 @@ export function LiveReadout({
   const isTriggered = visualState === 'triggered_limit';
   const isSensorError = Boolean(reading?.sensor_error);
   const isMuscleArtifact = Boolean(reading?.artefak_otot);
+  const isFastDeflation = Boolean(reading?.fast_deflation || reading?.zona === 'deflasi_cepat');
 
   // Map pressure [0..220 mmHg] smoothly onto the semi-circular arc gauge
   const ratio = Math.min(1, Math.max(0, numericPressure / PRESSURE_GAUGE_MAX_MMHG));
@@ -56,12 +57,14 @@ export function LiveReadout({
     : isTriggered
       ? 'Batas ≥180'
       : isMuscleArtifact
-        ? 'Artefak Otot'
-        : numericPressure >= PRESSURE_ACTIVE_MIN_MMHG
-          ? 'Zona Aktif'
-          : deviceOnline
-            ? 'Standby'
-            : 'Offline';
+        ? 'Otot Tegang'
+        : isFastDeflation
+          ? 'Turun Cepat'
+          : numericPressure >= PRESSURE_ACTIVE_MIN_MMHG
+            ? 'Zona Aktif'
+            : deviceOnline
+              ? 'Standby'
+              : 'Offline';
 
   // Exact hardware 3-LED mirror (H1 green, H2 green, M red)
   const ledH1 = reading?.led_h1 ?? (deviceOnline && !isSensorError && !isTriggered);
@@ -71,9 +74,11 @@ export function LiveReadout({
       !isSensorError &&
       !isTriggered &&
       !isMuscleArtifact &&
+      !isFastDeflation &&
       numericPressure >= PRESSURE_ACTIVE_MIN_MMHG);
   const ledM =
-    reading?.led_m ?? (deviceOnline && (isSensorError || isTriggered || isMuscleArtifact));
+    reading?.led_m ??
+    (deviceOnline && (isSensorError || isTriggered || isMuscleArtifact || isFastDeflation));
 
   const statusRows = [
     {
@@ -85,8 +90,8 @@ export function LiveReadout({
     {
       icon: Activity,
       label: 'Osilasi Nadi',
-      value: reading ? `${(reading.osilasi ?? 0).toFixed(1)} ×10` : '0.0 ×10',
-      ok: Boolean(reading) && !isMuscleArtifact,
+      value: reading ? `${(reading.osilasi ?? 0).toFixed(2)} mmHg` : '0.00 mmHg',
+      ok: Boolean(reading) && !isMuscleArtifact && !isFastDeflation,
     },
     {
       icon: Cpu,
@@ -203,6 +208,17 @@ export function LiveReadout({
             <div>
               <p className="font-semibold">Artefak Otot / Gerakan Lengan</p>
               <p className="text-white/85">Tenangkan lengan agar osilasi nadi terbaca akurat.</p>
+            </div>
+          </div>
+        ) : isFastDeflation ? (
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-xl border border-[#FFD166]/45 bg-[#FFD166]/18 p-2 text-[10.5px] leading-relaxed text-white"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FFD166]" aria-hidden="true" />
+            <div>
+              <p className="font-semibold">Turun Terlalu Cepat (&gt; 8.5 mmHg/dtk)</p>
+              <p className="text-white/85">Kencangkan sedikit katup pompa agar nadi terbaca stabil.</p>
             </div>
           </div>
         ) : isTriggered || numericPressure >= PRESSURE_LIMIT_MMHG ? (

@@ -1,9 +1,14 @@
 import mqtt, { type MqttClient } from 'mqtt';
-import type { ConnectionStatus } from '@/lib/types/telemetry';
+import {
+  TOPIC_FINAL_RESULT,
+  TOPIC_RAW_PRESSURE,
+  type ConnectionStatus,
+} from '@/lib/types/telemetry';
 
 export interface TelemetryClientCallbacks {
   onStatusChange: (status: ConnectionStatus, detail?: string) => void;
   onTelemetryRaw: (rawPayload: string) => void;
+  onFinalResultRaw: (rawPayload: string) => void;
   onLwtStatus: (status: 'online' | 'offline') => void;
 }
 
@@ -15,8 +20,8 @@ export class TeleBpMqttClient {
     this.disconnect();
     this.reconnectAttempt = 0;
 
-    const tekananTopic = `telebp/${deviceId}/tekanan`;
-    const statusTopic = `telebp/${deviceId}/status`;
+    const legacyTekananTopic = `telebp/${deviceId}/tekanan`;
+    const legacyStatusTopic = `telebp/${deviceId}/status`;
 
     callbacks.onStatusChange('connecting', `Menghubungkan ke ${brokerUrl}...`);
 
@@ -30,16 +35,19 @@ export class TeleBpMqttClient {
     client.on('connect', () => {
       this.reconnectAttempt = 0;
       callbacks.onStatusChange('connected', `Terhubung ke ${brokerUrl}`);
-      client.subscribe([tekananTopic, statusTopic], { qos: 0 }, (err) => {
-        if (err) {
-          callbacks.onStatusChange('error', `Gagal subscribe topik: ${err.message}`);
-        }
-      });
+      client.subscribe(
+        [TOPIC_RAW_PRESSURE, TOPIC_FINAL_RESULT, legacyTekananTopic, legacyStatusTopic],
+        { qos: 0 },
+        (err) => {
+          if (err) {
+            callbacks.onStatusChange('error', `Gagal subscribe topik: ${err.message}`);
+          }
+        },
+      );
     });
 
     client.on('reconnect', () => {
       this.reconnectAttempt += 1;
-      // Exponential backoff hint capped at 8s
       const nextDelay = Math.min(8000, 1000 * 2 ** Math.min(this.reconnectAttempt, 3));
       client.options.reconnectPeriod = nextDelay;
       callbacks.onStatusChange(
@@ -58,9 +66,11 @@ export class TeleBpMqttClient {
 
     client.on('message', (topic, payload) => {
       const text = payload.toString('utf-8').trim();
-      if (topic === tekananTopic) {
+      if (topic === TOPIC_RAW_PRESSURE || topic === legacyTekananTopic) {
         callbacks.onTelemetryRaw(text);
-      } else if (topic === statusTopic) {
+      } else if (topic === TOPIC_FINAL_RESULT) {
+        callbacks.onFinalResultRaw(text);
+      } else if (topic === legacyStatusTopic) {
         if (text === 'online' || text === 'offline') {
           callbacks.onLwtStatus(text);
         }

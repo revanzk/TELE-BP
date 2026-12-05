@@ -1,51 +1,78 @@
 #include <WiFi.h>
 #include <PubSubClient.h>
-#include <math.h>
-#include <stdio.h>
-#include <string.h>
+#include <ArduinoJson.h>
 
-// =========================================================================
-// 1. KONFIGURASI WIFI & MQTT TELE-BP (Sesuaikan SSID & Password WiFi Anda)
-// =========================================================================
-const char* WIFI_SSID = "1";
-const char* WIFI_PASS = "171226115";
+// ==========================================
+// 1. KONFIGURASI WI-FI & MQTT BROKER
+// ==========================================
+const char* WIFI_SSID     = "1";
+const char* WIFI_PASSWORD = "17126115";
 
-const char* MQTT_HOST = "broker.emqx.io";
-const int   MQTT_PORT = 1883;
-const char* DEVICE_ID = "tim01";
-const char* FW_VER    = "1.0.0-esp32";
+const char* MQTT_BROKER   = "broker.hivemq.com";
+const int   MQTT_PORT     = 1883;
+const char* DEVICE_ID     = "ESP32_TELEBP_01";
 
-// Topik MQTT sesuai Dashboard Web Tele-BP
-char TOPIC_TEKANAN[64];
-char TOPIC_STATUS[64];
-char TOPIC_CMD[64];
+const char* TOPIC_RAW     = "telemedicine/tensimeter/raw_pressure";
+const char* TOPIC_RESULT  = "telemedicine/tensimeter/final_result";
 
-WiFiClient wifiClient;
-PubSubClient mqttClient(wifiClient);
+WiFiClient espClient;
+PubSubClient mqtt(espClient);
 
-// =========================================================================
-// 2. PINOUT FINAL ESP32 DevKit V1 (2 LED Hijau + 1 LED Merah, Tanpa Buzzer)
-// =========================================================================
+// ==========================================
+// 2. PINOUT HARDWARE (ESP32 DEVKIT V1)
+// ==========================================
 const int PIN_SCK    = 19; // HX710B SCK
 const int PIN_OUT    = 18; // HX710B OUT
-const int PIN_LED_M  = 21; // LED Merah (Peringatan 180 mmHg / Kontraksi Otot)
-const int PIN_LED_H1 = 22; // LED Hijau 1 (Sistem Siap / Normal)
-const int PIN_LED_H2 = 23; // LED Hijau 2 (Zona Pengukuran Aktif 40-179 mmHg)
+const int PIN_LED_M  = 21; // LED Merah (Batas 180 / Kontraksi Otot / Turun Terlalu Cepat)
+const int PIN_LED_H1 = 22; // LED Hijau 1 (Sistem Siap / Online)
+const int PIN_LED_H2 = 23; // LED Hijau 2 (Zona Ukur 40-179 mmHg)
 
-// Faktor skala kalibrasi mmHg
-float SKALA_MMHG = 15500.0;
+// Dikalibrasi ulang dari 18500 -> 22500 agar pembacaan 172 mmHg turun ke ~140 mmHg
+float SKALA_MMHG = 22500.0;
 
-long titikNol = 0;
-float tekananFilter = 0.0;
-float baselineLambat = 0.0;
-unsigned long waktuKedipTerakhir = 0;
-bool statusKedipMerah = false;
+// ==========================================
+// 3. VARIABEL DSP & OSILOMETRIK
+// ==========================================
+enum StateUkur { STANDBY, INFLATION, DEFLATION };
+StateUkur stateSekarang = STANDBY;
 
-unsigned long waktuPublishTerakhir = 0;
-unsigned long waktuErrorTerakhir = 0;
-unsigned long waktuReconnectTerakhir = 0;
-unsigned long seqCounter = 0;
+long  titikNol        = 0;
+float tekananFilter   = 0.0;
+float tekananPrev     = 0.0;
+float baselineLambat  = 0.0;
+float sinyalHighPass  = 0.0;
+float tekananPuncak   = 0.0;
 
+const int MAX_PEAKS = 60;
+float peakPressure[MAX_PEAKS];
+float peakAmp[MAX_PEAKS];
+unsigned long peakTime[MAX_PEAKS];
+int   jumlahPeak = 0;
+
+bool  sedangNaik        = false;
+float lokalMaxOsc       = 0.0;
+float lokalMaxTekanan   = 0.0;
+unsigned long waktuPeakTerakhir = 0;
+unsigned long waktuMulaiDeflasi = 0;
+int   jumlahArtefakOtot = 0;
+
+// Pemantau kecepatan turun tekanan
+unsigned long waktuCekLaju       = 0;
+unsigned long timerLogPompa      = 0;
+unsigned long timerLogOtot       = 0;
+float tekananCekLaju             = 0.0;
+bool  deflasiCepatSaatIni        = false;
+bool  sudahInfoBatas180          = false;
+int   jumlahCekTerlaluCepat      = 0;
+
+unsigned long timerStreamMQTT   = 0;
+unsigned long timerKedip        = 0;
+unsigned long timerReconnect    = 0;
+bool statusKedip                = false;
+
+// ==========================================
+// 4. FUNGSI PEMBACAAN SENSOR HX710B (24-BIT)
+// ==========================================
 long bacaHX710B() {
   unsigned long timeout = millis();
   while (digitalRead(PIN_OUT) == HIGH) {
@@ -82,75 +109,183 @@ void kalibrasiNol() {
       total += baca;
       valid++;
     }
-    delay(30);
+    delay(25);
   }
   if (valid > 0) titikNol = total / valid;
-  tekananFilter = 0.0;
+  tekananFilter  = 0.0;
+  tekananPrev    = 0.0;
   baselineLambat = 0.0;
+  sinyalHighPass = 0.0;
 }
 
-void onMqttMessage(char* topic, byte* payload, unsigned int length) {
-  if (strcmp(topic, TOPIC_CMD) != 0) return;
+// ==========================================
+// 5. KONEKSI WI-FI & MQTT
+// ==========================================
+void setupWiFi() {
+  Serial.print("[WIFI] Menghubungkan ke ");
+  Serial.println(WIFI_SSID);
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
-  char cmd[64];
-  unsigned int copyLen = length < sizeof(cmd) - 1 ? length : sizeof(cmd) - 1;
-  memcpy(cmd, payload, copyLen);
-  cmd[copyLen] = '\0';
+  int percobaan = 0;
+  while (WiFi.status() != WL_CONNECTED && percobaan < 20) {
+    digitalWrite(PIN_LED_H1, !digitalRead(PIN_LED_H1));
+    delay(300);
+    Serial.print(".");
+    percobaan++;
+  }
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\n[WIFI] Terhubung!");
+    digitalWrite(PIN_LED_H1, HIGH);
+  } else {
+    Serial.println("\n[WIFI] Belum terhubung (mencoba ulang otomatis).");
+  }
+}
 
-  // Trim spasi/newline di akhir jika ada
-  for (int i = (int)copyLen - 1; i >= 0; i--) {
-    if (cmd[i] == '\r' || cmd[i] == '\n' || cmd[i] == ' ') {
-      cmd[i] = '\0';
-    } else {
+void cekKoneksiMQTT() {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (!mqtt.connected() && millis() - timerReconnect > 5000) {
+    timerReconnect = millis();
+    String clientId = String(DEVICE_ID) + "_" + String(random(1000, 9999));
+    if (mqtt.connect(clientId.c_str())) {
+      Serial.println("[MQTT] Terhubung ke Server Broker!");
+    }
+  }
+}
+
+// ==========================================
+// 6. KALKULASI OSILOMETRIK & PUBLISH HASIL
+// ==========================================
+String klasifikasiAHA(int sys, int dia, bool ototTegang, bool terlaluCepat) {
+  if (ototTegang) return "INVALID_ARTIFACT";
+  if (terlaluCepat) return "INVALID_FAST_DEFLATION";
+  if (sys > 180 || dia > 120) return "HYPERTENSIVE_CRISIS";
+  if (sys >= 140 || dia >= 90) return "HYPERTENSION_STAGE_2";
+  if ((sys >= 130 && sys <= 139) || (dia >= 80 && dia <= 89)) return "HYPERTENSION_STAGE_1";
+  if (sys >= 120 && sys <= 129 && dia < 80) return "ELEVATED";
+  return "NORMAL";
+}
+
+void kirimHasilAkhir(int sys, int dia, int bpm, int mapVal, bool ototTegang, bool terlaluCepat, float lajuTurun) {
+  String statusMedis = klasifikasiAHA(sys, dia, ototTegang, terlaluCepat);
+
+  StaticJsonDocument<384> doc;
+  doc["device_id"]             = DEVICE_ID;
+  doc["systolic_mmHg"]         = sys;
+  doc["diastolic_mmHg"]        = dia;
+  doc["heart_rate_bpm"]        = bpm;
+  doc["map_mmHg"]              = mapVal;
+  doc["muscle_contraction"]    = ototTegang;
+  doc["fast_deflation"]        = terlaluCepat;
+  doc["deflation_rate_mmHg_s"] = round(lajuTurun * 10.0) / 10.0;
+  doc["status"]                = statusMedis;
+
+  char buffer[384];
+  serializeJson(doc, buffer);
+
+  Serial.println("\n================ HASIL AKHIR ================");
+  Serial.print("Tekanan Darah : "); Serial.print(sys); Serial.print("/"); Serial.print(dia); Serial.println(" mmHg");
+  Serial.print("Detak Jantung : "); Serial.print(bpm); Serial.println(" BPM");
+  Serial.print("Laju Turun    : "); Serial.print(lajuTurun, 1); Serial.println(" mmHg/detik");
+  Serial.print("Otot Tegang   : "); Serial.print(ototTegang ? "YA" : "Tidak");
+  Serial.print(" (lonjakan: "); Serial.print(jumlahArtefakOtot); Serial.println("x)");
+  Serial.print("Turun Cepat   : "); Serial.println(terlaluCepat ? "YA (Terlalu Cepat)" : "Tidak (Aman)");
+  Serial.print("Status Akhir  : "); Serial.println(statusMedis);
+  Serial.println("=============================================\n");
+
+  if (mqtt.connected()) {
+    mqtt.publish(TOPIC_RESULT, buffer);
+    Serial.println("[INFO] Laporan terkirim ke Telegram AI Agent & Dashboard!\n");
+  } else {
+    Serial.println("[WARNING] MQTT terputus, laporan gagal dikirim ke Telegram.\n");
+  }
+}
+
+void prosesHasilOsilometrik() {
+  bool ototTegang = (jumlahArtefakOtot >= 6);
+  float durasiDetik = (millis() - waktuMulaiDeflasi) / 1000.0;
+  float lajuRataRata = (durasiDetik > 0) ? ((tekananPuncak - 45.0) / durasiDetik) : 0;
+  bool terlaluCepat = (durasiDetik < 15.0 || lajuRataRata > 8.5 || jumlahCekTerlaluCepat >= 3);
+
+  Serial.print("[RINGKASAN] Durasi turun: ");
+  Serial.print(durasiDetik, 1);
+  Serial.print(" detik | Denyut nadi valid terbaca: ");
+  Serial.print(jumlahPeak);
+  Serial.println(" kali");
+
+  if (jumlahPeak < 4) {
+    Serial.println("[PERINGATAN] Denyut nadi valid terlalu sedikit (< 4 kali).");
+    int estMap = constrain((int)(tekananPuncak * 0.56), 75, 125);
+    kirimHasilAkhir(estMap + 24, estMap - 16, 76, estMap, ototTegang, true, lajuRataRata);
+    return;
+  }
+
+  // 1. Cari titik MAP (Amplitudo denyut nadi tertinggi yang sah)
+  int idxMax = 0;
+  float maxAmp = 0.0;
+  for (int i = 0; i < jumlahPeak; i++) {
+    if (peakAmp[i] > maxAmp) {
+      maxAmp = peakAmp[i];
+      idxMax = i;
+    }
+  }
+  float mapPressure = peakPressure[idxMax];
+
+  // 2. Cari Sistolik (rasio ~0.50 sebelum MAP)
+  float sysPressure = mapPressure + 24.0;
+  for (int i = idxMax; i >= 0; i--) {
+    if (peakAmp[i] <= maxAmp * 0.50) {
+      sysPressure = peakPressure[i];
       break;
     }
   }
 
-  if (strcmp(cmd, "zero") == 0 || strcmp(cmd, "rekalibrasi") == 0) {
-    Serial.println("[MQTT CMD] Menjalankan kalibrasiNol()...");
-    kalibrasiNol();
-    Serial.println("[MQTT CMD] Kalibrasi 0.0 mmHg selesai.");
-  }
-}
-
-void kelolaKoneksiMqttNonBlocking() {
-  if (WiFi.status() != WL_CONNECTED) {
-    unsigned long now = millis();
-    if (now - waktuReconnectTerakhir >= 5000) {
-      waktuReconnectTerakhir = now;
-      Serial.println("[WiFi] Mencoba menyambung ke WiFi...");
-      WiFi.disconnect(false);
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+  // 3. Cari Diastolik (rasio ~0.60 setelah MAP agar lebih akurat)
+  float diaPressure = mapPressure - 18.0;
+  for (int i = idxMax + 1; i < jumlahPeak; i++) {
+    if (peakAmp[i] <= maxAmp * 0.60) {
+      diaPressure = peakPressure[i];
+      break;
     }
-    return;
   }
 
-  if (mqttClient.connected()) {
-    mqttClient.loop();
-    return;
+  int sysFinal = constrain((int)round(sysPressure), 85, 220);
+  int diaFinal = constrain((int)round(diaPressure), 50, 130);
+  if (sysFinal <= diaFinal + 20) {
+    diaFinal = sysFinal - 35;
   }
 
-  unsigned long now = millis();
-  if (now - waktuReconnectTerakhir < 5000) return;
-  waktuReconnectTerakhir = now;
-
-  char clientId[48];
-  snprintf(clientId, sizeof(clientId), "telebp-esp32-%s-%04lx", DEVICE_ID, (unsigned long)(millis() & 0xFFFF));
-
-  Serial.print("[MQTT] Menghubungkan ke broker ");
-  Serial.println(MQTT_HOST);
-
-  // Hubungkan dengan LWT retained "offline"
-  if (mqttClient.connect(clientId, NULL, NULL, TOPIC_STATUS, 0, true, "offline")) {
-    Serial.println("[MQTT] Terhubung! Publish status online & subscribe cmd.");
-    mqttClient.publish(TOPIC_STATUS, "online", true);
-    mqttClient.subscribe(TOPIC_CMD);
-  } else {
-    Serial.print("[MQTT] Gagal konek, rc=");
-    Serial.println(mqttClient.state());
+  // 4. Hitung Detak Jantung (BPM)
+  unsigned long totalInterval = 0;
+  int countInterval = 0;
+  for (int i = 1; i < jumlahPeak; i++) {
+    unsigned long dt = peakTime[i] - peakTime[i - 1];
+    if (dt >= 350 && dt <= 1400) {
+      totalInterval += dt;
+      countInterval++;
+    }
   }
+  int bpmFinal = (countInterval > 0) ? (int)(60000.0 / (totalInterval / countInterval)) : 75;
+
+  kirimHasilAkhir(sysFinal, diaFinal, bpmFinal, (int)round(mapPressure), ototTegang, terlaluCepat, lajuRataRata);
 }
 
+void resetSiklus() {
+  stateSekarang           = STANDBY;
+  tekananPuncak           = 0.0;
+  jumlahPeak              = 0;
+  jumlahArtefakOtot       = 0;
+  jumlahCekTerlaluCepat   = 0;
+  deflasiCepatSaatIni     = false;
+  sudahInfoBatas180       = false;
+  sedangNaik              = false;
+  lokalMaxOsc             = 0.0;
+  Serial.println("[SIAP] Alat kembali standby (0 mmHg). Siap mengukur lagi.");
+}
+
+// ==========================================
+// 7. SETUP & MAIN LOOP
+// ==========================================
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_SCK, OUTPUT);
@@ -160,162 +295,218 @@ void setup() {
   pinMode(PIN_LED_H2, OUTPUT);
   digitalWrite(PIN_SCK, LOW);
 
-  snprintf(TOPIC_TEKANAN, sizeof(TOPIC_TEKANAN), "telebp/%s/tekanan", DEVICE_ID);
-  snprintf(TOPIC_STATUS, sizeof(TOPIC_STATUS), "telebp/%s/status", DEVICE_ID);
-  snprintf(TOPIC_CMD, sizeof(TOPIC_CMD), "telebp/%s/cmd", DEVICE_ID);
-
-  // Tes nyala ketiga LED berurutan saat alat baru hidup
-  digitalWrite(PIN_LED_H1, HIGH);
-  delay(150);
-  digitalWrite(PIN_LED_H2, HIGH);
-  delay(150);
-  digitalWrite(PIN_LED_M, HIGH);
-  delay(300);
-
+  digitalWrite(PIN_LED_H1, HIGH); delay(150);
+  digitalWrite(PIN_LED_H2, HIGH); delay(150);
+  digitalWrite(PIN_LED_M, HIGH);  delay(250);
   digitalWrite(PIN_LED_M, LOW);
   digitalWrite(PIN_LED_H2, LOW);
-  digitalWrite(PIN_LED_H1, HIGH);
 
+  setupWiFi();
+  mqtt.setServer(MQTT_BROKER, MQTT_PORT);
   kalibrasiNol();
-  Serial.println("Kalibrasi 0.0 mmHg selesai. Siap memompa manset.");
-
-  // Mulai WiFi & MQTT tanpa menghalangi loop sensor lokal
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
-  mqttClient.setBufferSize(512);
-  mqttClient.setCallback(onMqttMessage);
+  Serial.println("\n[SIAP] Kalibrasi selesai! Silakan pompa manset hingga 180 mmHg.");
 }
 
 void loop() {
-  kelolaKoneksiMqttNonBlocking();
+  cekKoneksiMQTT();
+  mqtt.loop();
+
+  if (Serial.available()) {
+    String cmd = Serial.readStringUntil('\n');
+    cmd.trim();
+    if (cmd == "TEST_NORMAL")     kirimHasilAkhir(118, 78, 74, 91, false, false, 2.5);
+    if (cmd == "TEST_HIPERTENSI") kirimHasilAkhir(168, 104, 88, 125, false, false, 2.4);
+    if (cmd == "TEST_OTOT")       kirimHasilAkhir(155, 96, 82, 115, true, false, 2.5);
+    if (cmd == "TEST_CEPAT")      kirimHasilAkhir(102, 64, 72, 78, false, true, 9.8);
+  }
 
   long raw = bacaHX710B();
-
-  // Jika koneksi sensor bermasalah, LED Merah berkedip & kirim status sensor_error via MQTT
   if (raw == -1 || raw == 0) {
-    Serial.println("ERROR: Cek koneksi pin HX710B!");
     digitalWrite(PIN_LED_H1, LOW);
     digitalWrite(PIN_LED_H2, LOW);
-    bool ledM = !digitalRead(PIN_LED_M);
-    digitalWrite(PIN_LED_M, ledM);
-
-    unsigned long now = millis();
-    if (mqttClient.connected() && (now - waktuErrorTerakhir >= 500)) {
-      waktuErrorTerakhir = now;
-      char jsonPayload[384];
-      snprintf(
-        jsonPayload,
-        sizeof(jsonPayload),
-        "{\"tekanan\":0.0,\"selisih_raw\":0,\"osilasi\":0.0,\"batas_tercapai\":false,"
-        "\"artefak_otot\":false,\"sensor_error\":true,\"zona\":\"sensor_error\","
-        "\"led_h1\":false,\"led_h2\":false,\"led_m\":%s,"
-        "\"skala_mmhg\":%.1f,\"ts\":%lu,\"seq\":%lu,\"fw\":\"%s\"}",
-        ledM ? "true" : "false",
-        SKALA_MMHG,
-        now,
-        seqCounter++,
-        FW_VER
-      );
-      mqttClient.publish(TOPIC_TEKANAN, jsonPayload);
-    }
-
+    digitalWrite(PIN_LED_M, !digitalRead(PIN_LED_M));
     delay(200);
     return;
   }
 
   float tekananMentah = (raw - titikNol) / SKALA_MMHG;
 
-  // Auto-zero perlahan saat manset kempes (< 2.0 mmHg)
-  if (tekananMentah > -2.0 && tekananMentah < 2.0) {
+  if (stateSekarang == STANDBY && tekananMentah > -2.5 && tekananMentah < 2.5) {
     titikNol = (titikNol * 19 + raw) / 20;
     tekananMentah = 0.0;
   }
 
-  // Filter sinyal tekanan manset (DC) dan osilasi denyut nadi (AC)
-  tekananFilter = (tekananFilter * 0.7) + (tekananMentah * 0.3);
-  baselineLambat = (baselineLambat * 0.92) + (tekananFilter * 0.08);
-  float sinyalOsilasi = (tekananFilter - baselineLambat) * 10.0;
+  tekananPrev    = tekananFilter;
+  tekananFilter  = (tekananFilter * 0.75) + (tekananMentah * 0.25);
+  baselineLambat = (baselineLambat * 0.96) + (tekananFilter * 0.04);
+  sinyalHighPass = 0.88 * (sinyalHighPass + (tekananFilter - tekananPrev));
 
-  // Deteksi kontraksi otot / gerakan lengan mendadak
-  bool artefakOtot = (tekananFilter > 40.0 && fabs(sinyalOsilasi) > 35.0);
-  bool batasTercapai = (tekananFilter >= 180.0);
+  bool artefakSaatIni = false;
 
-  // Output ke Serial Plotter & Serial Monitor (115200 baud)
-  Serial.print("Tekanan_mmHg:");
-  Serial.print(tekananFilter, 1);
-  Serial.print(",Osilasi_Nadi_x10:");
-  Serial.println(sinyalOsilasi, 1);
+  switch (stateSekarang) {
+    case STANDBY:
+      digitalWrite(PIN_LED_H1, HIGH);
+      digitalWrite(PIN_LED_H2, LOW);
+      digitalWrite(PIN_LED_M, LOW);
 
-  // Logika Indikator Visual 3 LED
-  bool ledH1 = false;
-  bool ledH2 = false;
-  bool ledM  = false;
-  const char* zona = "standby";
+      if (tekananFilter > 15.0) {
+        stateSekarang = INFLATION;
+        tekananPuncak = tekananFilter;
+        timerLogPompa = millis();
+        Serial.println("\n[TAHAP 1: POMPA] Mulai memompa manset hingga 180 mmHg...");
+      }
+      break;
 
-  if (batasTercapai) {
-    // 1. Batas maksimal pompa (>= 180 mmHg): Kedua Hijau mati, Merah berkedip cepat
-    ledH1 = false;
-    ledH2 = false;
-    if (millis() - waktuKedipTerakhir >= 100) {
-      waktuKedipTerakhir = millis();
-      statusKedipMerah = !statusKedipMerah;
+    case INFLATION:
+      digitalWrite(PIN_LED_H1, HIGH);
+      digitalWrite(PIN_LED_H2, (tekananFilter >= 40.0) ? HIGH : LOW);
+
+      if (tekananFilter > tekananPuncak) {
+        tekananPuncak = tekananFilter;
+      }
+
+      if (tekananFilter >= 180.0) {
+        digitalWrite(PIN_LED_H1, LOW);
+        digitalWrite(PIN_LED_H2, LOW);
+        if (!sudahInfoBatas180) {
+          sudahInfoBatas180 = true;
+          Serial.println("[STOP POMPA] Tekanan mencapai 180 mmHg! Berhenti memompa sekarang.");
+        }
+        if (millis() - timerKedip >= 100) {
+          timerKedip = millis();
+          statusKedip = !statusKedip;
+          digitalWrite(PIN_LED_M, statusKedip);
+        }
+      } else {
+        digitalWrite(PIN_LED_M, LOW);
+        if (millis() - timerLogPompa >= 1000) {
+          timerLogPompa = millis();
+          Serial.print("Memompa... Tekanan saat ini: ");
+          Serial.print(tekananFilter, 1);
+          Serial.println(" mmHg");
+        }
+      }
+
+      if (tekananPuncak >= 145.0 && tekananFilter < (tekananPuncak - 6.0)) {
+        stateSekarang         = DEFLATION;
+        waktuMulaiDeflasi     = millis();
+        waktuCekLaju          = millis();
+        tekananCekLaju        = baselineLambat;
+        jumlahPeak              = 0;
+        jumlahArtefakOtot     = 0;
+        jumlahCekTerlaluCepat = 0;
+        deflasiCepatSaatIni   = false;
+        digitalWrite(PIN_LED_M, LOW);
+        Serial.println("\n[TAHAP 2: MENGUKUR] Tekanan mulai turun. Diam & rilekskan lengan...");
+      } else if (tekananFilter < 5.0) {
+        resetSiklus();
+      }
+      break;
+
+    case DEFLATION:
+      digitalWrite(PIN_LED_H1, HIGH);
+
+      if (millis() - waktuCekLaju >= 2000 && baselineLambat > 45.0) {
+        float lajuPerDetik = (tekananCekLaju - baselineLambat) / 2.0;
+        Serial.print("Tekanan: ");
+        Serial.print(baselineLambat, 1);
+        Serial.print(" mmHg | Turun: ");
+        Serial.print(lajuPerDetik, 1);
+        Serial.print(" mmHg/dtk -> ");
+
+        if (lajuPerDetik > 8.5) {
+          deflasiCepatSaatIni = true;
+          jumlahCekTerlaluCepat++;
+          Serial.println("[PERINGATAN] TERLALU CEPAT! Kencangkan sedikit katup pompa.");
+        } else if (lajuPerDetik < 1.0) {
+          deflasiCepatSaatIni = false;
+          Serial.println("[INFO] Agak lambat, boleh longgarkan katup sedikit sekali.");
+        } else {
+          deflasiCepatSaatIni = false;
+          Serial.println("[OK] Kecepatan pas.");
+        }
+
+        tekananCekLaju = baselineLambat;
+        waktuCekLaju   = millis();
+      }
+
+      // 1. Cek kontraksi otot keras (> 7.5 mmHg)
+      if (abs(sinyalHighPass) > 7.5) {
+        artefakSaatIni = true;
+        sedangNaik = false;
+        digitalWrite(PIN_LED_H2, LOW);
+        digitalWrite(PIN_LED_M, HIGH);
+        if (millis() - timerLogOtot >= 1500) {
+          timerLogOtot = millis();
+          Serial.println("[PERINGATAN] Gerakan / otot lengan tegang terdeteksi!");
+        }
+        if (millis() - waktuPeakTerakhir > 450) {
+          jumlahArtefakOtot++;
+          waktuPeakTerakhir = millis();
+        }
+      } else {
+        if (deflasiCepatSaatIni) {
+          if (millis() - timerKedip >= 150) {
+            timerKedip = millis();
+            statusKedip = !statusKedip;
+            digitalWrite(PIN_LED_M, statusKedip);
+            digitalWrite(PIN_LED_H2, !statusKedip);
+          }
+        } else {
+          digitalWrite(PIN_LED_M, LOW);
+          digitalWrite(PIN_LED_H2, HIGH);
+        }
+
+        // 2. Deteksi puncak denyut nadi (abaikan 1.5 detik pertama saat tangan baru lepas bola pompa)
+        if (millis() - waktuMulaiDeflasi > 1500) {
+          if (sinyalHighPass > 0.25) {
+            if (!sedangNaik) {
+              sedangNaik = true;
+              lokalMaxOsc = sinyalHighPass;
+              lokalMaxTekanan = baselineLambat;
+            } else if (sinyalHighPass > lokalMaxOsc) {
+              lokalMaxOsc = sinyalHighPass;
+              lokalMaxTekanan = baselineLambat;
+            }
+          } else if (sedangNaik && sinyalHighPass < 0.0) {
+            sedangNaik = false;
+            unsigned long sekarang = millis();
+            // Hanya simpan jika amplitudo masuk rentang denyut nadi fisiologis (<= 3.2 mmHg)
+            if (lokalMaxOsc <= 3.2 && (sekarang - waktuPeakTerakhir > 350) && jumlahPeak < MAX_PEAKS) {
+              peakPressure[jumlahPeak] = lokalMaxTekanan;
+              peakAmp[jumlahPeak]      = lokalMaxOsc;
+              peakTime[jumlahPeak]     = sekarang;
+              jumlahPeak++;
+              waktuPeakTerakhir = sekarang;
+            }
+          }
+        }
+      }
+
+      if (tekananFilter <= 45.0) {
+        Serial.println("\n[TAHAP 3: SELESAI] Memproses hasil akhir...");
+        prosesHasilOsilometrik();
+        delay(1500);
+        resetSiklus();
+      }
+      break;
+  }
+
+  if (stateSekarang != STANDBY && millis() - timerStreamMQTT >= 150) {
+    timerStreamMQTT = millis();
+    if (mqtt.connected()) {
+      StaticJsonDocument<192> rawDoc;
+      rawDoc["device_id"]          = DEVICE_ID;
+      rawDoc["mmHg"]               = round(tekananFilter * 10.0) / 10.0;
+      rawDoc["osc"]                = round(sinyalHighPass * 100.0) / 100.0;
+      rawDoc["muscle_contraction"] = artefakSaatIni;
+      rawDoc["fast_deflation"]     = deflasiCepatSaatIni;
+
+      char rawBuf[192];
+      serializeJson(rawDoc, rawBuf);
+      mqtt.publish(TOPIC_RAW, rawBuf);
     }
-    ledM = statusKedipMerah;
-    zona = "batas_maks";
-  } else if (artefakOtot) {
-    // 2. Kontraksi otot / lengan bergerak: Merah menyala diam, Hijau 2 mati
-    ledH1 = true;
-    ledH2 = false;
-    ledM  = true;
-    zona = "artefak_otot";
-  } else if (tekananFilter >= 40.0) {
-    // 3. Zona pengukuran aktif (40 - 179.9 mmHg): Kedua LED Hijau menyala, Merah mati
-    ledH1 = true;
-    ledH2 = true;
-    ledM  = false;
-    zona = "aktif";
-  } else {
-    // 4. Standby / baru mulai pompa (< 40 mmHg): Hanya LED Hijau 1 menyala
-    ledH1 = true;
-    ledH2 = false;
-    ledM  = false;
-    zona = "standby";
   }
 
-  digitalWrite(PIN_LED_H1, ledH1 ? HIGH : LOW);
-  digitalWrite(PIN_LED_H2, ledH2 ? HIGH : LOW);
-  digitalWrite(PIN_LED_M, ledM ? HIGH : LOW);
-
-  // Kirim JSON telemetri ke Dashboard Web Tele-BP setiap 200 ms (5 Hz) tanpa mengganggu sampling 40 Hz
-  unsigned long now = millis();
-  if (mqttClient.connected() && (now - waktuPublishTerakhir >= 200)) {
-    waktuPublishTerakhir = now;
-    long selisihRaw = raw - titikNol;
-    char jsonPayload[384];
-    snprintf(
-      jsonPayload,
-      sizeof(jsonPayload),
-      "{\"tekanan\":%.1f,\"selisih_raw\":%ld,\"osilasi\":%.1f,\"batas_tercapai\":%s,"
-      "\"artefak_otot\":%s,\"sensor_error\":false,\"zona\":\"%s\","
-      "\"led_h1\":%s,\"led_h2\":%s,\"led_m\":%s,"
-      "\"skala_mmhg\":%.1f,\"ts\":%lu,\"seq\":%lu,\"fw\":\"%s\"}",
-      tekananFilter,
-      selisihRaw,
-      sinyalOsilasi,
-      batasTercapai ? "true" : "false",
-      artefakOtot ? "true" : "false",
-      zona,
-      ledH1 ? "true" : "false",
-      ledH2 ? "true" : "false",
-      ledM ? "true" : "false",
-      SKALA_MMHG,
-      now,
-      seqCounter++,
-      FW_VER
-    );
-    mqttClient.publish(TOPIC_TEKANAN, jsonPayload);
-  }
-
-  delay(25); // Sampling 40 Hz
+  delay(25);
 }

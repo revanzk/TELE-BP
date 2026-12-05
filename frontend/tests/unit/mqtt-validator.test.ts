@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { validateTelemetryPayload } from '@/lib/mqtt/validator';
+import {
+  validateFinalResultPayload,
+  validateTelemetryPayload,
+} from '@/lib/mqtt/validator';
 
 describe('validateTelemetryPayload', () => {
   it('accepts baseline Phase 0 firmware JSON payload', () => {
@@ -81,6 +84,70 @@ describe('validateTelemetryPayload', () => {
       expect(res.reading.led_h2).toBe(true);
       expect(res.reading.led_m).toBe(false);
       expect(res.reading.skala_mmhg).toBe(15500.0);
+    }
+  });
+
+  it('accepts ESP32 HiveMQ raw_pressure payload and maps fast_deflation/muscle_contraction', () => {
+    const raw = JSON.stringify({
+      device_id: 'ESP32_TELEBP_01',
+      mmHg: 142.3,
+      osc: 1.24,
+      muscle_contraction: false,
+      fast_deflation: true,
+    });
+    const res = validateTelemetryPayload(raw, null, 1700000002000);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.reading.device_id).toBe('ESP32_TELEBP_01');
+      expect(res.reading.tekanan).toBe(142.3);
+      expect(res.reading.osilasi).toBe(1.24);
+      expect(res.reading.fast_deflation).toBe(true);
+      expect(res.reading.zona).toBe('deflasi_cepat');
+      expect(res.reading.led_m).toBe(true);
+      expect(res.reading.skala_mmhg).toBe(22500.0);
+    }
+  });
+});
+
+describe('validateFinalResultPayload', () => {
+  it('accepts valid ESP32 HiveMQ final_result payload with AHA status', () => {
+    const raw = JSON.stringify({
+      device_id: 'ESP32_TELEBP_01',
+      systolic_mmHg: 118,
+      diastolic_mmHg: 78,
+      heart_rate_bpm: 74,
+      map_mmHg: 91,
+      muscle_contraction: false,
+      fast_deflation: false,
+      deflation_rate_mmHg_s: 2.5,
+      status: 'NORMAL',
+    });
+    const res = validateFinalResultPayload(raw, 1700000003000);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.result.systolic_mmHg).toBe(118);
+      expect(res.result.diastolic_mmHg).toBe(78);
+      expect(res.result.heart_rate_bpm).toBe(74);
+      expect(res.result.map_mmHg).toBe(91);
+      expect(res.result.deflation_rate_mmHg_s).toBe(2.5);
+      expect(res.result.status).toBe('NORMAL');
+      expect(res.result.receivedAt).toBe(1700000003000);
+    }
+  });
+
+  it('rejects malformed JSON or incomplete final_result payload', () => {
+    const badJson = validateFinalResultPayload('{broken');
+    expect(badJson.ok).toBe(false);
+    if (!badJson.ok) {
+      expect(badJson.error).toContain('JSON hasil akhir tidak valid');
+    }
+
+    const incomplete = validateFinalResultPayload(
+      JSON.stringify({ device_id: 'ESP32_TELEBP_01', systolic_mmHg: 120 }),
+    );
+    expect(incomplete.ok).toBe(false);
+    if (!incomplete.ok) {
+      expect(incomplete.error).toContain('Skema final_result tidak sesuai');
     }
   });
 });

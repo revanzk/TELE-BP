@@ -1,12 +1,18 @@
 import { useState } from 'react';
 import { Play, Plug, PlugZap, RotateCcw, Sliders, Square, Trash2, Zap } from 'lucide-react';
-import { PRESSURE_GAUGE_MAX_MMHG } from '@/lib/types/telemetry';
+import {
+  DEFAULT_SKALA_MMHG,
+  PRESSURE_GAUGE_MAX_MMHG,
+  TOPIC_FINAL_RESULT,
+  TOPIC_RAW_PRESSURE,
+} from '@/lib/types/telemetry';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 
 export function DiagnosticsView() {
   const {
     device,
     latestReading,
+    latestFinalResult,
     messageRateHz,
     lostPacketCount,
     malformedPacketCount,
@@ -45,7 +51,11 @@ export function DiagnosticsView() {
           <p className="mt-0.5 text-xs text-[#60768D]">
             Topik aktif:{' '}
             <code className="rounded bg-[#EAF3FD] px-1.5 py-0.5 font-mono-tabular text-[#186EC8]">
-              telebp/{device.deviceId}/tekanan
+              {TOPIC_RAW_PRESSURE}
+            </code>{' '}
+            &amp;{' '}
+            <code className="rounded bg-[#EAF3FD] px-1.5 py-0.5 font-mono-tabular text-[#186EC8]">
+              {TOPIC_FINAL_RESULT}
             </code>
           </p>
 
@@ -165,7 +175,9 @@ export function DiagnosticsView() {
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-[#DCE8F4] pt-3.5">
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-xs">
-                <span className="font-medium text-[#566B82]">Trim Kalibrasi (ESP32 SKALA 15500)</span>
+                <span className="font-medium text-[#566B82]">
+                  Trim Kalibrasi (ESP32 SKALA {(latestReading?.skala_mmhg ?? DEFAULT_SKALA_MMHG).toFixed(0)})
+                </span>
                 <input
                   type="number"
                   step="0.01"
@@ -195,7 +207,11 @@ export function DiagnosticsView() {
             </button>
           </div>
           <p className="mt-2 text-[11px] text-[#60768D]">
-            ESP32 mengirim tekanan langsung dalam mmHg (<code className="font-mono-tabular">SKALA_MMHG = 15500.0</code>), sehingga pengali web default adalah <code className="font-mono-tabular">1.00×</code>.
+            ESP32 mengirim tekanan langsung dalam mmHg (
+            <code className="font-mono-tabular">
+              SKALA_MMHG = {(latestReading?.skala_mmhg ?? DEFAULT_SKALA_MMHG).toFixed(1)}
+            </code>
+            ), sehingga pengali web default adalah <code className="font-mono-tabular">1.00×</code>.
           </p>
         </section>
       </div>
@@ -232,9 +248,22 @@ export function DiagnosticsView() {
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="glass-card rounded-[24px] p-5">
           <h3 className="text-sm font-bold text-[#111E2E]">Payload Terakhir</h3>
-          <pre className="mt-2.5 overflow-x-auto rounded-2xl border border-[#DCE8F4] bg-[#F4F8FD] p-3.5 font-mono-tabular text-xs text-[#155FA8]">
-            {latestReading ? JSON.stringify(latestReading, null, 2) : '// Belum ada payload masuk'}
-          </pre>
+          <div className="mt-2.5 space-y-3">
+            <div>
+              <p className="mb-1 text-[11px] font-semibold text-[#566B82]">{TOPIC_RAW_PRESSURE}</p>
+              <pre className="overflow-x-auto rounded-2xl border border-[#DCE8F4] bg-[#F4F8FD] p-3 font-mono-tabular text-xs text-[#155FA8]">
+                {latestReading ? JSON.stringify(latestReading, null, 2) : '// Belum ada payload raw_pressure'}
+              </pre>
+            </div>
+            <div>
+              <p className="mb-1 text-[11px] font-semibold text-[#566B82]">{TOPIC_FINAL_RESULT}</p>
+              <pre className="overflow-x-auto rounded-2xl border border-[#DCE8F4] bg-[#F4F8FD] p-3 font-mono-tabular text-xs text-[#155FA8]">
+                {latestFinalResult
+                  ? JSON.stringify(latestFinalResult, null, 2)
+                  : '// Belum ada payload final_result'}
+              </pre>
+            </div>
+          </div>
         </section>
 
         <section className="glass-card rounded-[24px] p-5">

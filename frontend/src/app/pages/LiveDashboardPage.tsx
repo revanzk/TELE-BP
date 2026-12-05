@@ -4,7 +4,6 @@ import {
   Droplets,
   Gauge,
   Heart,
-  History,
   Play,
   PlugZap,
   Plus,
@@ -14,10 +13,15 @@ import {
   Square,
   Wind,
 } from 'lucide-react';
-import { PRESSURE_ACTIVE_MIN_MMHG, PRESSURE_LIMIT_MMHG } from '@/lib/types/telemetry';
+import {
+  DEFAULT_SKALA_MMHG,
+  PRESSURE_ACTIVE_MIN_MMHG,
+  PRESSURE_LIMIT_MMHG,
+} from '@/lib/types/telemetry';
 import { CyberArmViewport } from '@/components/cyber-arm-3d/CyberArmViewport';
 import { LiveReadout } from '@/components/telemetry/LiveReadout';
 import { PressureChart } from '@/components/telemetry/PressureChart';
+import { RawSerialConsole } from '@/components/telemetry/RawSerialConsole';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 import { useSessionStore } from '@/stores/sessionStore';
 
@@ -60,6 +64,27 @@ function MiniSparkline({
   );
 }
 
+function formatAhaStatus(status: string): { label: string; className: string } {
+  switch (status) {
+    case 'NORMAL':
+      return { label: 'Normal (AHA)', className: 'bg-[#DFF5EC] text-[#0E8A5F]' };
+    case 'ELEVATED':
+      return { label: 'Elevated', className: 'bg-[#FEF2DC] text-[#B36B00]' };
+    case 'HYPERTENSION_STAGE_1':
+      return { label: 'Hipertensi Stg 1', className: 'bg-[#FEF2DC] text-[#B36B00]' };
+    case 'HYPERTENSION_STAGE_2':
+      return { label: 'Hipertensi Stg 2', className: 'bg-[#FFE4EC] text-[#D4174E]' };
+    case 'HYPERTENSIVE_CRISIS':
+      return { label: 'Krisis Hipertensi', className: 'bg-[#FFE4EC] text-[#D4174E]' };
+    case 'INVALID_ARTIFACT':
+      return { label: 'Invalid · Otot Tegang', className: 'bg-[#FFE4EC] text-[#D4174E]' };
+    case 'INVALID_FAST_DEFLATION':
+      return { label: 'Invalid · Turun Cepat', className: 'bg-[#FEF2DC] text-[#B36B00]' };
+    default:
+      return { label: status, className: 'bg-[#EEF3F9] text-[#60768D]' };
+  }
+}
+
 export function LiveDashboardPage({
   onStartSessionTab,
   onAskAssistant,
@@ -67,11 +92,13 @@ export function LiveDashboardPage({
   const {
     device,
     latestReading,
+    latestFinalResult,
     rollingPoints,
     messageRateHz,
     simulationActive,
     visualState,
     connectMqtt,
+    disconnectMqtt,
     startSimulation,
     stopSimulation,
     triggerSimLimitPulse,
@@ -109,7 +136,12 @@ export function LiveDashboardPage({
   const isOnline = device.deviceOnline || simulationActive;
   const isTriggered = visualState === 'triggered_limit';
   const currentPressure = latestReading?.tekanan ?? 0;
+  const isFastDeflation = Boolean(
+    latestReading?.fast_deflation || latestReading?.zona === 'deflasi_cepat',
+  );
+  const activeSkala = latestReading?.skala_mmhg ?? DEFAULT_SKALA_MMHG;
   const unitShort = device.isCalibrated ? 'mmHg' : 'unit';
+  const ahaBadge = latestFinalResult ? formatAhaStatus(latestFinalResult.status) : null;
 
   const handlePromptSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -162,16 +194,46 @@ export function LiveDashboardPage({
             </button>
           )}
 
-          {device.connectionStatus !== 'connected' && !simulationActive && (
-            <button
-              type="button"
-              onClick={() => connectMqtt()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/80 px-3.5 py-1.5 text-xs font-semibold text-[#3C5269] shadow-[0_4px_14px_rgba(24,78,136,0.06)] transition-all hover:bg-white hover:text-[#111E2E]"
-            >
-              <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Hubungkan MQTT</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => {
+              if (
+                !simulationActive &&
+                (device.connectionStatus === 'connected' ||
+                  device.connectionStatus === 'connecting' ||
+                  device.connectionStatus === 'reconnecting')
+              ) {
+                disconnectMqtt();
+              } else {
+                connectMqtt();
+              }
+            }}
+            title={
+              !simulationActive && device.connectionStatus === 'connected'
+                ? `Terhubung ke ${device.brokerUrl} (klik untuk putuskan)`
+                : `Hubungkan ke ${device.brokerUrl}`
+            }
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold shadow-[0_4px_14px_rgba(24,78,136,0.06)] transition-all ${
+              !simulationActive && device.connectionStatus === 'connected'
+                ? 'border-[#A7E6CE] bg-[#E8FAF3] text-[#0E8A5F] hover:bg-[#D6F5E9]'
+                : !simulationActive &&
+                    (device.connectionStatus === 'connecting' ||
+                      device.connectionStatus === 'reconnecting')
+                  ? 'border-[#BBDDFB] bg-[#EAF3FD] text-[#146FD1] hover:bg-[#DCEBFA]'
+                  : 'border-white/90 bg-white/80 text-[#3C5269] hover:bg-white hover:text-[#111E2E]'
+            }`}
+          >
+            <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {!simulationActive && device.connectionStatus === 'connected'
+                ? 'MQTT Terhubung'
+                : !simulationActive &&
+                    (device.connectionStatus === 'connecting' ||
+                      device.connectionStatus === 'reconnecting')
+                  ? 'Menghubungkan MQTT...'
+                  : 'Hubungkan MQTT'}
+            </span>
+          </button>
 
           <button
             type="button"
@@ -246,12 +308,12 @@ export function LiveDashboardPage({
                     <p className="text-[11px] font-medium text-[#60768D]">Osilasi Nadi (AC)</p>
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono-tabular text-base font-bold text-[#111E2E]">
-                        {(latestReading?.osilasi ?? 0).toFixed(1)}
+                        {(latestReading?.osilasi ?? 0).toFixed(2)}
                       </span>
-                      <span className="text-[10.5px] font-medium text-[#7A90A6]">×10</span>
+                      <span className="text-[10.5px] font-medium text-[#7A90A6]">mmHg</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          latestReading?.artefak_otot
+                          latestReading?.artefak_otot || isFastDeflation
                             ? 'bg-[#FEF2DC] text-[#B36B00]'
                             : isOnline
                               ? 'bg-[#DFF5EC] text-[#0E8A5F]'
@@ -259,10 +321,12 @@ export function LiveDashboardPage({
                         }`}
                       >
                         {latestReading?.artefak_otot
-                          ? 'Artefak Otot'
-                          : isOnline
-                            ? 'Stabil'
-                            : 'Standby'}
+                          ? 'Otot Tegang'
+                          : isFastDeflation
+                            ? 'Turun Cepat'
+                            : isOnline
+                              ? 'Stabil'
+                              : 'Standby'}
                       </span>
                     </div>
                   </div>
@@ -288,7 +352,9 @@ export function LiveDashboardPage({
                       <span className="text-[10.5px] font-medium text-[#7A90A6]">/ 180 {unitShort}</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
-                          latestReading?.sensor_error || latestReading?.artefak_otot
+                          latestReading?.sensor_error ||
+                          latestReading?.artefak_otot ||
+                          isFastDeflation
                             ? 'bg-[#FEF2DC] text-[#B36B00]'
                             : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
                               ? 'bg-[#FFE4EC] text-[#D4174E]'
@@ -300,19 +366,23 @@ export function LiveDashboardPage({
                         {latestReading?.sensor_error
                           ? 'Error Sensor'
                           : latestReading?.artefak_otot
-                            ? 'Artefak'
-                            : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
-                              ? 'Batas ≥180'
-                              : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
-                                ? 'Aktif 40-179'
-                                : 'Standby <40'}
+                            ? 'Otot Tegang'
+                            : isFastDeflation
+                              ? 'Turun Cepat'
+                              : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                                ? 'Batas ≥180'
+                                : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
+                                  ? 'Aktif 40-179'
+                                  : 'Standby <40'}
                       </span>
                     </div>
                   </div>
                 </div>
                 <div className="flex flex-col items-end">
                   <MiniSparkline values={stats.series} stroke="#1F82EB" />
-                  <span className="text-[10px] text-[#7A90A6]">HX710B · 15.5k</span>
+                  <span className="text-[10px] text-[#7A90A6]">
+                    HX710B · {(activeSkala / 1000).toFixed(1)}k
+                  </span>
                 </div>
               </div>
 
@@ -323,7 +393,7 @@ export function LiveDashboardPage({
             </div>
           </div>
 
-          {/* Bottom 3 Pastel-Washed Summary Cards */}
+          {/* Bottom 3 Pastel-Washed Final Result Summary Cards (telemedicine/tensimeter/final_result) */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="glass-card relative overflow-hidden rounded-[18px] p-2.5">
               <div
@@ -332,18 +402,24 @@ export function LiveDashboardPage({
               />
               <div className="flex items-center gap-2">
                 <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#DCEEFF] text-[#1A78DB]">
-                  <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
                 </div>
-                <span className="text-[11px] font-semibold text-[#3C5269]">Rata-rata 60 dtk</span>
+                <span className="text-[11px] font-semibold text-[#3C5269]">Tekanan Darah</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">
-                  {stats.avg.toFixed(1)}
+                  {latestFinalResult
+                    ? `${Math.round(latestFinalResult.systolic_mmHg)} / ${Math.round(latestFinalResult.diastolic_mmHg)}`
+                    : '-- / --'}
                 </span>
-                <span className="text-[11px] text-[#6B8096]">{unitShort}</span>
+                <span className="text-[11px] text-[#6B8096]">mmHg</span>
               </div>
-              <span className="mt-1 inline-block rounded-full bg-[#DFF5EC] px-2.5 py-0.5 text-[10px] font-semibold text-[#0E8A5F]">
-                Terekam
+              <span
+                className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  ahaBadge ? ahaBadge.className : 'bg-[#EEF3F9] text-[#60768D]'
+                }`}
+              >
+                {ahaBadge ? ahaBadge.label : 'Siaga Ukur'}
               </span>
             </div>
 
@@ -354,28 +430,30 @@ export function LiveDashboardPage({
               />
               <div className="flex items-center gap-2">
                 <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#FFE4EC] text-[#D92D63]">
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Heart className="h-3.5 w-3.5" aria-hidden="true" />
                 </div>
-                <span className="text-[11px] font-semibold text-[#3C5269]">Batas Maksimal</span>
+                <span className="text-[11px] font-semibold text-[#3C5269]">Detak Jantung</span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
-                <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">180.0</span>
-                <span className="text-[11px] text-[#6B8096]">{unitShort}</span>
+                <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">
+                  {latestFinalResult ? Math.round(latestFinalResult.heart_rate_bpm) : '--'}
+                </span>
+                <span className="text-[11px] text-[#6B8096]">BPM</span>
               </div>
               <span
                 className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
-                  isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
-                    ? 'bg-[#FFE4EC] text-[#D4174E]'
-                    : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
-                      ? 'bg-[#E2F1FF] text-[#146FD1]'
-                      : 'bg-[#DFF5EC] text-[#0E8A5F]'
+                  latestFinalResult
+                    ? 'bg-[#DFF5EC] text-[#0E8A5F]'
+                    : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                      ? 'bg-[#FFE4EC] text-[#D4174E]'
+                      : 'bg-[#EEF3F9] text-[#60768D]'
                 }`}
               >
-                {isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
-                  ? 'Terpicu ≥180!'
-                  : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
-                    ? 'Aktif 40–179'
-                    : 'Siaga <40'}
+                {latestFinalResult
+                  ? `MAP ${Math.round(latestFinalResult.map_mmHg)} mmHg`
+                  : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
+                    ? 'Terpicu ≥180!'
+                    : 'Batas 180 mmHg'}
               </span>
             </div>
 
@@ -386,18 +464,34 @@ export function LiveDashboardPage({
               />
               <div className="flex items-center gap-2">
                 <div className="flex h-7 w-7 items-center justify-center rounded-full bg-[#ECE6FF] text-[#6E45D8]">
-                  <History className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Gauge className="h-3.5 w-3.5" aria-hidden="true" />
                 </div>
-                <span className="text-[11px] font-semibold text-[#3C5269]">Riwayat Sesi</span>
+                <span className="text-[11px] font-semibold text-[#3C5269]">
+                  {latestFinalResult ? 'Laju Deflasi' : 'Riwayat Sesi'}
+                </span>
               </div>
               <div className="mt-1.5 flex items-baseline gap-1.5">
                 <span className="font-mono-tabular text-lg font-bold text-[#111E2E]">
-                  {history.length}
+                  {latestFinalResult
+                    ? latestFinalResult.deflation_rate_mmHg_s.toFixed(1)
+                    : history.length}
                 </span>
-                <span className="text-[11px] text-[#6B8096]">sesi lokal</span>
+                <span className="text-[11px] text-[#6B8096]">
+                  {latestFinalResult ? 'mmHg/s' : 'sesi lokal'}
+                </span>
               </div>
-              <span className="mt-1 inline-block rounded-full bg-[#DFF5EC] px-2.5 py-0.5 text-[10px] font-semibold text-[#0E8A5F]">
-                Tersimpan
+              <span
+                className={`mt-1 inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                  latestFinalResult
+                    ? latestFinalResult.fast_deflation
+                      ? 'bg-[#FFE4EC] text-[#D4174E]'
+                      : 'bg-[#DFF5EC] text-[#0E8A5F]'
+                    : 'bg-[#DFF5EC] text-[#0E8A5F]'
+                }`}
+              >
+                {latestFinalResult
+                  ? `${latestFinalResult.fast_deflation ? 'Terlalu Cepat' : 'Aman'} · ${history.length} sesi`
+                  : 'Tersimpan'}
               </span>
             </div>
           </div>
@@ -455,6 +549,9 @@ export function LiveDashboardPage({
           </form>
         </div>
       </div>
+
+      {/* Bottom Raw Data Serial Monitor & Multi-File CSV Comparison Archive */}
+      <RawSerialConsole />
     </div>
   );
 }

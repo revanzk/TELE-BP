@@ -1,8 +1,19 @@
 import { create } from 'zustand';
-import { TeleBpMqttClient } from '@/lib/mqtt/client';
-import { validateTelemetryPayload } from '@/lib/mqtt/validator';
 import {
-  DEFAULT_SKALA_MMHG,
+  buildMeasurementCsv,
+  buildRawSnapshotCsv,
+  downloadCsvFile,
+  saveCsvToBackend,
+  type RawStreamEntry,
+  type SavedCsvExport,
+} from '@/lib/export/csv';
+import { TeleBpMqttClient } from '@/lib/mqtt/client';
+import {
+  validateFinalResultPayload,
+  validateTelemetryPayload,
+} from '@/lib/mqtt/validator';
+import {
+  DEFAULT_DEVICE_ID,
   PRESSURE_ACTIVE_MIN_MMHG,
   PRESSURE_LIMIT_MMHG,
   type ConnectionStatus,
@@ -11,7 +22,7 @@ import {
   type DiagnosticCategory,
   type DiagnosticLevel,
   type DiagnosticLog,
-  type Esp32Zone,
+  type FinalMeasurementResult,
   type TelemetryReading,
 } from '@/lib/types/telemetry';
 
@@ -23,13 +34,37 @@ export interface RollingPoint {
 }
 
 const MAX_LOG_ENTRIES = 500;
+const MAX_RAW_STREAM_ENTRIES = 400;
+const MAX_CSV_EXPORTS = 50;
+const CSV_STORAGE_KEY = 'telebp_csv_exports_v1';
 const ROLLING_WINDOW_SECONDS = 60;
 const OFFLINE_TIMEOUT_MS = 3000;
 
+function loadSavedCsvExports(): SavedCsvExport[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(CSV_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedCsvExport[]).slice(0, MAX_CSV_EXPORTS) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedCsvExports(items: SavedCsvExport[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CSV_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_CSV_EXPORTS)));
+  } catch {
+    // Ignore quota / storage access errors
+  }
+}
+
 const defaultBrokerUrl =
   typeof window !== 'undefined' && window.location.protocol === 'https:'
-    ? 'wss://broker.emqx.io:8084/mqtt'
-    : 'ws://broker.emqx.io:8083/mqtt';
+    ? 'wss://broker.hivemq.com:8884/mqtt'
+    : 'ws://broker.hivemq.com:8000/mqtt';
 
 const mqttClient = new TeleBpMqttClient();
 
@@ -45,12 +80,17 @@ let manualPumpTarget: number | null = null;
 interface TelemetryStoreState {
   device: DeviceState;
   latestReading: TelemetryReading | null;
+  latestFinalResult: FinalMeasurementResult | null;
   rollingPoints: RollingPoint[];
   messageRateHz: number;
   lostPacketCount: number;
   malformedPacketCount: number;
   lastSeq: number | null;
   logs: DiagnosticLog[];
+  rawStreamEntries: RawStreamEntry[];
+  activeRunSamples: RawStreamEntry[];
+  csvExports: SavedCsvExport[];
+  autoDownloadCsv: boolean;
   simulationActive: boolean;
   simManualMode: boolean;
   simManualPressure: number;
@@ -64,7 +104,13 @@ interface TelemetryStoreState {
   setManualSimPressure: (pressure: number | null) => void;
   triggerSimLimitPulse: () => void;
   ingestRawPayload: (rawText: string) => void;
+  ingestFinalResultRaw: (rawText: string) => void;
   clearLogs: () => void;
+  clearRawStream: () => void;
+  setAutoDownloadCsv: (enabled: boolean) => void;
+  deleteCsvExport: (id: string) => void;
+  clearCsvExports: () => void;
+  exportCurrentRawSnapshot: () => void;
   setCalibration: (factor: number, isCalibrated: boolean) => void;
   sendZeroCommand: () => void;
 }
@@ -95,8 +141,10 @@ function computeVisualState(
   if (
     reading.sensor_error ||
     reading.artefak_otot ||
+    reading.fast_deflation ||
     reading.zona === 'sensor_error' ||
-    reading.zona === 'artefak_otot'
+    reading.zona === 'artefak_otot' ||
+    reading.zona === 'deflasi_cepat'
   ) {
     return 'signal_degraded';
   }
@@ -151,6 +199,11 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       if (last.artefak_otot && !state.latestReading?.artefak_otot) {
         extraLogs.push(makeLog('warn', 'device', 'Terdeteksi artefak kontraksi otot / gerakan lengan'));
       }
+      if (last.fast_deflation && !state.latestReading?.fast_deflation) {
+        extraLogs.push(
+          makeLog('warn', 'device', 'Peringatan: laju turun tekanan terlalu cepat (> 8.5 mmHg/dtk)'),
+        );
+      }
 
       return {
         latestReading: scaledLast,
@@ -158,6 +211,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         messageRateHz: recent1s,
         device: {
           ...state.device,
+          deviceId: last.device_id ?? state.device.deviceId,
           deviceOnline,
           lastSeenAt: last.receivedAt,
           firmwareVersion: last.fw ?? state.device.firmwareVersion,
@@ -191,7 +245,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
 
   return {
     device: {
-      deviceId: 'tim01',
+      deviceId: DEFAULT_DEVICE_ID,
       brokerUrl: defaultBrokerUrl,
       connectionStatus: 'disconnected',
       deviceOnline: false,
@@ -202,12 +256,17 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       calibrationFactor: 1.0,
     },
     latestReading: null,
+    latestFinalResult: null,
     rollingPoints: [],
     messageRateHz: 0,
     lostPacketCount: 0,
     malformedPacketCount: 0,
     lastSeq: null,
     logs: [],
+    rawStreamEntries: [],
+    activeRunSamples: [],
+    csvExports: loadSavedCsvExports(),
+    autoDownloadCsv: true,
     simulationActive: false,
     simManualMode: false,
     simManualPressure: 0,
@@ -251,6 +310,9 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         },
         onTelemetryRaw: (rawPayload: string) => {
           get().ingestRawPayload(rawPayload);
+        },
+        onFinalResultRaw: (rawPayload: string) => {
+          get().ingestFinalResultRaw(rawPayload);
         },
         onLwtStatus: (lwt) => {
           set((s) => ({
@@ -319,7 +381,25 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         set({ lastSeq: result.reading.seq });
       }
 
-      pendingReadings.push(result.reading);
+      const reading = result.reading;
+      const streamEntry: RawStreamEntry = {
+        id: `${reading.receivedAt}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: reading.receivedAt,
+        topic: 'raw_pressure',
+        rawText,
+        deviceId: reading.device_id ?? get().device.deviceId,
+        mmHg: reading.tekanan,
+        osc: reading.osilasi ?? 0,
+        muscleContraction: Boolean(reading.artefak_otot),
+        fastDeflation: Boolean(reading.fast_deflation),
+      };
+
+      set((s) => ({
+        rawStreamEntries: [...s.rawStreamEntries, streamEntry].slice(-MAX_RAW_STREAM_ENTRIES),
+        activeRunSamples: [...s.activeRunSamples, streamEntry],
+      }));
+
+      pendingReadings.push(reading);
       if (rafHandle === null) {
         if (typeof window !== 'undefined' && window.requestAnimationFrame) {
           rafHandle = window.requestAnimationFrame(flushPendingReadings);
@@ -327,6 +407,105 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           flushPendingReadings();
         }
       }
+    },
+
+    ingestFinalResultRaw: (rawText: string) => {
+      const res = validateFinalResultPayload(rawText);
+      if (!res.ok) {
+        set((s) => ({
+          malformedPacketCount: s.malformedPacketCount + 1,
+          logs: [makeLog('error', 'schema', res.error, res.rawText), ...s.logs].slice(
+            0,
+            MAX_LOG_ENTRIES,
+          ),
+        }));
+        return;
+      }
+
+      const r = res.result;
+      const isInvalid = r.status.startsWith('INVALID_') || r.muscle_contraction || r.fast_deflation;
+      const logEntry = makeLog(
+        isInvalid ? 'warn' : 'info',
+        'device',
+        `Hasil Akhir (${r.status}): ${r.systolic_mmHg}/${r.diastolic_mmHg} mmHg · HR ${r.heart_rate_bpm} BPM · MAP ${r.map_mmHg} · Turun ${r.deflation_rate_mmHg_s.toFixed(1)} mmHg/s`,
+        rawText,
+      );
+
+      const finalEntry: RawStreamEntry = {
+        id: `${r.receivedAt}-${Math.random().toString(36).slice(2, 7)}`,
+        timestamp: r.receivedAt,
+        topic: 'final_result',
+        rawText,
+        deviceId: r.device_id ?? get().device.deviceId,
+        finalResult: r,
+      };
+
+      const currentSamples = get().activeRunSamples;
+      const { filename, csvContent } = buildMeasurementCsv(currentSamples, r);
+      const exportId = `csv-${r.receivedAt}-${Math.random().toString(36).slice(2, 7)}`;
+      const newExport: SavedCsvExport = {
+        id: exportId,
+        filename,
+        createdAt: r.receivedAt,
+        deviceId: r.device_id ?? get().device.deviceId,
+        sampleCount: currentSamples.length,
+        systolic: Math.round(r.systolic_mmHg),
+        diastolic: Math.round(r.diastolic_mmHg),
+        heartRate: Math.round(r.heart_rate_bpm),
+        map: Math.round(r.map_mmHg),
+        deflationRate: Number(r.deflation_rate_mmHg_s.toFixed(1)),
+        status: r.status,
+        csvContent,
+        savedToDisk: false,
+      };
+
+      const updatedExports = [newExport, ...get().csvExports].slice(0, MAX_CSV_EXPORTS);
+      persistSavedCsvExports(updatedExports);
+
+      set((s) => ({
+        latestFinalResult: r,
+        rawStreamEntries: [...s.rawStreamEntries, finalEntry].slice(-MAX_RAW_STREAM_ENTRIES),
+        activeRunSamples: [],
+        csvExports: updatedExports,
+        device: {
+          ...s.device,
+          deviceId: r.device_id ?? s.device.deviceId,
+          deviceOnline: true,
+          lastSeenAt: r.receivedAt,
+        },
+        logs: [
+          makeLog(
+            'info',
+            'device',
+            `CSV otomatis dibuat: ${filename} (${currentSamples.length} sampel raw + hasil akhir)`,
+          ),
+          logEntry,
+          ...s.logs,
+        ].slice(0, MAX_LOG_ENTRIES),
+      }));
+
+      if (get().autoDownloadCsv) {
+        downloadCsvFile(filename, csvContent);
+      }
+
+      void saveCsvToBackend(filename, csvContent).then((diskRes) => {
+        if (!diskRes.ok) return;
+        set((s) => {
+          const next = s.csvExports.map((item) =>
+            item.id === exportId
+              ? { ...item, savedToDisk: true, diskPath: diskRes.path }
+              : item,
+          );
+          persistSavedCsvExports(next);
+          return {
+            csvExports: next,
+            logs: [
+              makeLog('info', 'device', `File CSV tersimpan di folder backend: ${filename}`),
+              ...s.logs,
+            ].slice(0, MAX_LOG_ENTRIES),
+          };
+        });
+      });
     },
 
     startSimulation: () => {
@@ -339,91 +518,86 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       set((s) => ({
         simulationActive: true,
         simManualMode: false,
+        activeRunSamples: [],
         device: {
           ...s.device,
           connectionStatus: 'connected',
           deviceOnline: true,
           lwtStatus: 'online',
-          firmwareVersion: '1.0.0-esp32-sim',
+          firmwareVersion: 'ESP32-HiveMQ-Sim',
         },
       }));
       pushLog(
         makeLog(
           'info',
           'device',
-          'Mode Simulasi 4 Hz diaktifkan (skala ESP32 0–205 mmHg · zona aktif 40–179 · batas 180)',
+          'Mode Simulasi 4 Hz diaktifkan (format HiveMQ raw_pressure & final_result)',
         ),
       );
 
       simTimer = setInterval(() => {
         let pressure: number;
         let osilasi: number;
+        let emitFinalResult = false;
         if (manualPumpTarget !== null) {
-          // Smoothly track manual slider/button target with realistic sensor micro-oscillation
           const jitter = Math.sin(Date.now() / 120) * 1.4;
           pressure = Math.max(0, manualPumpTarget + jitter);
           osilasi =
-            pressure >= PRESSURE_ACTIVE_MIN_MMHG ? Math.sin(Date.now() / 180) * 11.5 : 0.3;
+            pressure >= PRESSURE_ACTIVE_MIN_MMHG ? Math.sin(Date.now() / 180) * 1.45 : 0.05;
         } else {
-          // 16-second realistic pump-up -> 180 mmHg trigger -> slow deflation cycle at 4 Hz (64 steps)
           const cycle = simPhase % 64;
           if (cycle < 22) {
-            // Manual pumping steps 0 -> 196 mmHg
             const stepBump = cycle % 3 === 0 ? 9.5 : 4.0;
             pressure = Math.min(202, (cycle / 22) * 188 + stepBump);
-            osilasi = (cycle % 3 === 0 ? 12.5 : 4.2) * (cycle / 22);
+            osilasi = (cycle % 3 === 0 ? 1.4 : 0.45) * (cycle / 22);
           } else if (cycle < 28) {
-            // Peak & batas_tercapai hold (190..198 mmHg)
             pressure = 194 + Math.sin(cycle) * 3.5;
-            osilasi = Math.sin(cycle * 1.7) * 8.5;
+            osilasi = Math.sin(cycle * 1.7) * 0.9;
           } else if (cycle < 56) {
-            // Controlled deflation 192 -> 12 mmHg with arterial oscillometric waveform
             const progress = (cycle - 28) / 28;
-            const pulse = Math.sin(cycle * 2.1) * 18.0 * Math.sin(progress * Math.PI);
-            pressure = Math.max(8.0, 192.0 * (1 - progress) + pulse * 0.12);
+            const pulse = Math.sin(cycle * 2.1) * 2.2 * Math.sin(progress * Math.PI);
+            pressure = Math.max(42.0, 192.0 * (1 - progress * 0.78) + pulse * 0.25);
             osilasi = pulse;
           } else {
-            // Resting baseline < 2 mmHg (auto-zero zone)
+            if (cycle === 56) {
+              emitFinalResult = true;
+            }
             pressure = 0.4 + Math.random() * 0.8;
-            osilasi = Math.sin(cycle) * 0.4;
+            osilasi = Math.sin(cycle) * 0.04;
           }
           simPhase += 1;
         }
 
         const clamped = Number(pressure.toFixed(1));
-        const oscRounded = Number(osilasi.toFixed(1));
-        const limitReached = clamped >= PRESSURE_LIMIT_MMHG;
-        const artefakOtot =
-          clamped > PRESSURE_ACTIVE_MIN_MMHG && Math.abs(oscRounded) > 35.0;
-        const zona: Esp32Zone = limitReached
-          ? 'batas_maks'
-          : artefakOtot
-            ? 'artefak_otot'
-            : clamped >= PRESSURE_ACTIVE_MIN_MMHG
-              ? 'aktif'
-              : 'standby';
-
-        const ledH1 = !limitReached;
-        const ledH2 = !limitReached && !artefakOtot && clamped >= PRESSURE_ACTIVE_MIN_MMHG;
-        const ledM = limitReached ? simPhase % 2 === 0 : artefakOtot;
+        const oscRounded = Number(osilasi.toFixed(2));
+        const muscleContraction =
+          clamped > PRESSURE_ACTIVE_MIN_MMHG && Math.abs(oscRounded) > 7.5;
 
         const payload = JSON.stringify({
-          tekanan: clamped,
-          selisih_raw: Math.round(clamped * DEFAULT_SKALA_MMHG),
-          osilasi: oscRounded,
-          batas_tercapai: limitReached,
-          artefak_otot: artefakOtot,
-          sensor_error: false,
-          zona,
-          led_h1: ledH1,
-          led_h2: ledH2,
-          led_m: ledM,
-          skala_mmhg: DEFAULT_SKALA_MMHG,
-          ts: Date.now(),
-          seq: simSeq++,
-          fw: '1.0.0-esp32-sim',
+          device_id: get().device.deviceId || DEFAULT_DEVICE_ID,
+          mmHg: clamped,
+          osc: oscRounded,
+          muscle_contraction: muscleContraction,
+          fast_deflation: false,
         });
+        simSeq += 1;
         get().ingestRawPayload(payload);
+
+        if (emitFinalResult) {
+          get().ingestFinalResultRaw(
+            JSON.stringify({
+              device_id: get().device.deviceId || DEFAULT_DEVICE_ID,
+              systolic_mmHg: 118,
+              diastolic_mmHg: 78,
+              heart_rate_bpm: 74,
+              map_mmHg: 91,
+              muscle_contraction: false,
+              fast_deflation: false,
+              deflation_rate_mmHg_s: 2.5,
+              status: 'NORMAL',
+            }),
+          );
+        }
       }, 250);
     },
 
@@ -470,6 +644,73 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     clearLogs: () => set({ logs: [] }),
+
+    clearRawStream: () => set({ rawStreamEntries: [], activeRunSamples: [] }),
+
+    setAutoDownloadCsv: (enabled) => set({ autoDownloadCsv: enabled }),
+
+    deleteCsvExport: (id) =>
+      set((s) => {
+        const next = s.csvExports.filter((item) => item.id !== id);
+        persistSavedCsvExports(next);
+        return { csvExports: next };
+      }),
+
+    clearCsvExports: () => {
+      persistSavedCsvExports([]);
+      set({ csvExports: [] });
+    },
+
+    exportCurrentRawSnapshot: () => {
+      const { activeRunSamples, device, autoDownloadCsv } = get();
+      if (activeRunSamples.length === 0) return;
+
+      const { filename, csvContent } = buildRawSnapshotCsv(activeRunSamples, device.deviceId);
+      const now = Date.now();
+      const exportId = `csv-snap-${now}-${Math.random().toString(36).slice(2, 7)}`;
+      const newExport: SavedCsvExport = {
+        id: exportId,
+        filename,
+        createdAt: now,
+        deviceId: device.deviceId,
+        sampleCount: activeRunSamples.length,
+        systolic: null,
+        diastolic: null,
+        heartRate: null,
+        map: null,
+        deflationRate: null,
+        status: 'SNAPSHOT_RAW',
+        csvContent,
+        savedToDisk: false,
+      };
+
+      const updatedExports = [newExport, ...get().csvExports].slice(0, MAX_CSV_EXPORTS);
+      persistSavedCsvExports(updatedExports);
+      set((s) => ({
+        csvExports: updatedExports,
+        logs: [
+          makeLog('info', 'device', `Snapshot CSV dibuat: ${filename} (${activeRunSamples.length} sampel)`),
+          ...s.logs,
+        ].slice(0, MAX_LOG_ENTRIES),
+      }));
+
+      if (autoDownloadCsv) {
+        downloadCsvFile(filename, csvContent);
+      }
+
+      void saveCsvToBackend(filename, csvContent).then((diskRes) => {
+        if (!diskRes.ok) return;
+        set((s) => {
+          const next = s.csvExports.map((item) =>
+            item.id === exportId
+              ? { ...item, savedToDisk: true, diskPath: diskRes.path }
+              : item,
+          );
+          persistSavedCsvExports(next);
+          return { csvExports: next };
+        });
+      });
+    },
 
     setCalibration: (factor, isCalibrated) => {
       set((s) => ({

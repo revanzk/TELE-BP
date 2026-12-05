@@ -32,26 +32,33 @@ export const CyberArmVisualStateSchema = z.enum([
 ]);
 export type CyberArmVisualState = z.infer<typeof CyberArmVisualStateSchema>;
 
+export const DEFAULT_DEVICE_ID = 'ESP32_TELEBP_01';
+export const TOPIC_RAW_PRESSURE = 'telemedicine/tensimeter/raw_pressure';
+export const TOPIC_FINAL_RESULT = 'telemedicine/tensimeter/final_result';
+
 export const PRESSURE_ACTIVE_MIN_MMHG = 40.0;
 export const PRESSURE_LIMIT_MMHG = 180.0;
 export const PRESSURE_GAUGE_MAX_MMHG = 220.0;
-export const DEFAULT_SKALA_MMHG = 15500.0;
+export const DEFAULT_SKALA_MMHG = 22500.0;
 
 export const Esp32ZoneSchema = z.enum([
   'standby',
   'aktif',
   'artefak_otot',
+  'deflasi_cepat',
   'batas_maks',
   'sensor_error',
 ]);
 export type Esp32Zone = z.infer<typeof Esp32ZoneSchema>;
 
 export const RawTelemetryPayloadSchema = z.object({
+  device_id: z.string().min(1).optional(),
   tekanan: z.number().finite(),
   selisih_raw: z.number().finite(),
   batas_tercapai: z.boolean(),
   osilasi: z.number().finite().optional(),
   artefak_otot: z.boolean().optional(),
+  fast_deflation: z.boolean().optional(),
   sensor_error: z.boolean().optional(),
   zona: Esp32ZoneSchema.optional(),
   led_h1: z.boolean().optional(),
@@ -65,7 +72,41 @@ export const RawTelemetryPayloadSchema = z.object({
 
 export type RawTelemetryPayload = z.infer<typeof RawTelemetryPayloadSchema>;
 
+/**
+ * ESP32 HiveMQ realtime stream payload on telemedicine/tensimeter/raw_pressure
+ */
+export const Esp32RawPressureSchema = z.object({
+  device_id: z.string().min(1).optional(),
+  mmHg: z.number().finite(),
+  osc: z.number().finite().optional(),
+  muscle_contraction: z.boolean().optional(),
+  fast_deflation: z.boolean().optional(),
+});
+
+export type Esp32RawPressurePayload = z.infer<typeof Esp32RawPressureSchema>;
+
 export interface TelemetryReading extends RawTelemetryPayload {
+  receivedAt: number;
+}
+
+/**
+ * ESP32 HiveMQ final oscillometric result on telemedicine/tensimeter/final_result
+ */
+export const FinalResultPayloadSchema = z.object({
+  device_id: z.string().min(1).optional(),
+  systolic_mmHg: z.number().finite(),
+  diastolic_mmHg: z.number().finite(),
+  heart_rate_bpm: z.number().finite(),
+  map_mmHg: z.number().finite(),
+  muscle_contraction: z.boolean(),
+  fast_deflation: z.boolean(),
+  deflation_rate_mmHg_s: z.number().finite(),
+  status: z.string().min(1),
+});
+
+export type FinalResultPayload = z.infer<typeof FinalResultPayloadSchema>;
+
+export interface FinalMeasurementResult extends FinalResultPayload {
   receivedAt: number;
 }
 
