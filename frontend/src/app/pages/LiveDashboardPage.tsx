@@ -174,10 +174,10 @@ export function LiveDashboardPage({
                 : checkupStatus === 'running'
                   ? simulationActive
                     ? 'Simulasi pengetesan 4 Hz berjalan (otomatis berhenti setelah selesai)'
-                    : 'Pengetesan aktif — pompa manset hingga 180 mmHg lalu biarkan mengempis'
-                  : device.deviceOnline
-                    ? `Terhubung ke perangkat ${device.deviceId} — klik tombol "Test" untuk mulai`
-                    : 'Klik tombol "Test" untuk memulai pengetesan ESP32'}
+                    : 'Pengetesan aktif — pompa manset hingga 170 mmHg lalu biarkan mengempis'
+                  : device.connectionStatus === 'connected'
+                    ? `Broker MQTT terhubung · Siaga ESP32 (${device.deviceId}) — pompa manset atau klik "Test"`
+                    : 'Klik "Hubungkan MQTT" atau "Test" untuk mulai menerima data ESP32'}
           </p>
         </div>
 
@@ -316,7 +316,7 @@ export function LiveDashboardPage({
                             : 'bg-[#DFF5EC] text-[#0E8A5F]'
                         }`}
                       >
-                        {stats.peak >= PRESSURE_LIMIT_MMHG ? 'Melewati 180' : 'Normal'}
+                        {stats.peak >= PRESSURE_LIMIT_MMHG ? 'Melewati 170' : 'Normal'}
                       </span>
                     </div>
                   </div>
@@ -378,7 +378,7 @@ export function LiveDashboardPage({
                       <span className="font-mono-tabular text-base font-bold text-[#111E2E]">
                         {currentPressure.toFixed(1)}
                       </span>
-                      <span className="text-[10.5px] font-medium text-[#7A90A6]">/ 180 {unitShort}</span>
+                      <span className="text-[10.5px] font-medium text-[#7A90A6]">/ 170 {unitShort}</span>
                       <span
                         className={`ml-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                           latestReading?.sensor_error ||
@@ -399,9 +399,9 @@ export function LiveDashboardPage({
                             : isFastDeflation
                               ? 'Turun Cepat'
                               : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
-                                ? 'Batas ≥180'
+                                ? 'Batas ≥170'
                                 : currentPressure >= PRESSURE_ACTIVE_MIN_MMHG
-                                  ? 'Aktif 40-179'
+                                  ? 'Aktif 40-169'
                                   : 'Standby <40'}
                       </span>
                     </div>
@@ -481,8 +481,8 @@ export function LiveDashboardPage({
                 {latestFinalResult
                   ? `MAP ${Math.round(latestFinalResult.map_mmHg)} mmHg`
                   : isTriggered || currentPressure >= PRESSURE_LIMIT_MMHG
-                    ? 'Terpicu ≥180!'
-                    : 'Batas 180 mmHg'}
+                    ? 'Terpicu ≥170!'
+                    : 'Batas 170 mmHg'}
               </span>
             </div>
 

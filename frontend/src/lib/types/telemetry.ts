@@ -37,9 +37,9 @@ export const TOPIC_RAW_PRESSURE = 'telemedicine/tensimeter/raw_pressure';
 export const TOPIC_FINAL_RESULT = 'telemedicine/tensimeter/final_result';
 
 export const PRESSURE_ACTIVE_MIN_MMHG = 40.0;
-export const PRESSURE_LIMIT_MMHG = 180.0;
+export const PRESSURE_LIMIT_MMHG = 170.0;
 export const PRESSURE_GAUGE_MAX_MMHG = 220.0;
-export const DEFAULT_SKALA_MMHG = 22500.0;
+export const DEFAULT_SKALA_MMHG = 23800.0;
 
 export const Esp32ZoneSchema = z.enum([
   'standby',

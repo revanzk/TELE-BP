@@ -104,7 +104,25 @@ describe('validateTelemetryPayload', () => {
       expect(res.reading.fast_deflation).toBe(true);
       expect(res.reading.zona).toBe('deflasi_cepat');
       expect(res.reading.led_m).toBe(true);
-      expect(res.reading.skala_mmhg).toBe(22500.0);
+      expect(res.reading.skala_mmhg).toBe(23800.0);
+    }
+  });
+
+  it('flags batas_tercapai and batas_maks at 170 mmHg pump limit', () => {
+    const raw = JSON.stringify({
+      device_id: 'ESP32_TELEBP_01',
+      mmHg: 170.2,
+      osc: 0.41,
+      muscle_contraction: false,
+      fast_deflation: false,
+    });
+    const res = validateTelemetryPayload(raw, null, 1700000002500);
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.reading.batas_tercapai).toBe(true);
+      expect(res.reading.zona).toBe('batas_maks');
+      expect(res.reading.led_m).toBe(true);
+      expect(res.reading.led_h1).toBe(false);
     }
   });
 });

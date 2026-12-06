@@ -13,6 +13,7 @@ export function DiagnosticsView() {
     device,
     latestReading,
     latestFinalResult,
+    mqttStatusDetail,
     messageRateHz,
     lostPacketCount,
     malformedPacketCount,
@@ -57,6 +58,10 @@ export function DiagnosticsView() {
             <code className="rounded bg-[#EAF3FD] px-1.5 py-0.5 font-mono-tabular text-[#186EC8]">
               {TOPIC_FINAL_RESULT}
             </code>
+          </p>
+
+          <p className="mt-1.5 text-[11px] font-medium text-[#186EC8]">
+            Status: {mqttStatusDetail}
           </p>
 
           <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
@@ -133,7 +138,7 @@ export function DiagnosticsView() {
               className="inline-flex items-center gap-1.5 rounded-full border border-[#F8BBD0] bg-[#FFF0F5] px-4 py-2 text-xs font-semibold text-[#D4174E] hover:bg-[#FFE3EC]"
             >
               <Zap className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Trigger ≥180 mmHg (3 dtk)</span>
+              <span>Trigger ≥170 mmHg (3 dtk)</span>
             </button>
           </div>
 

@@ -151,7 +151,7 @@ export function RawSerialConsole() {
               }
 
               const mmHg = entry.mmHg ?? 0;
-              const isLimit = mmHg >= 180;
+              const isLimit = mmHg >= 170;
               return (
                 <div
                   key={entry.id}
@@ -169,7 +169,7 @@ export function RawSerialConsole() {
                   </span>
                   {isLimit && (
                     <span className="ml-2 font-semibold text-[#FDA4AF]">
-                      [STOP POMPA &gt;= 180 mmHg]
+                      [STOP POMPA &gt;= 170 mmHg]
                     </span>
                   )}
                   {entry.muscleContraction && (

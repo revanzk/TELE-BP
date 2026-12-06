@@ -62,7 +62,7 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
           fill: 'rgba(31, 130, 235, 0.12)',
         },
         {
-          label: 'Batas 180',
+          label: 'Batas 170',
           stroke: 'rgba(224, 32, 87, 0.7)',
           width: 1.2,
           dash: [5, 5],
@@ -147,7 +147,7 @@ export function PressureChart({ points, isCalibrated }: PressureChartProps) {
         <div className="flex items-baseline gap-2">
           <h2 className="text-xs font-bold text-[#111E2E]">Kurva Tekanan (60 dtk)</h2>
           <span className="hidden text-[10.5px] text-[#6B8096] sm:inline">
-            {isCalibrated ? 'mmHg' : 'Sensor mentah'} · zona aktif 40–179 · batas 180
+            {isCalibrated ? 'mmHg' : 'Sensor mentah'} · zona aktif 40–169 · batas 170
           </span>
         </div>
         <span className="rounded-full bg-[#EAF3FD] px-2 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">

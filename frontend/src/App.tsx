@@ -11,12 +11,14 @@ import { useSessionStore } from '@/stores/sessionStore';
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('live');
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
-  const { device, latestReading, simulationActive } = useTelemetryStore();
+  const { device, latestReading, simulationActive, connectMqtt } = useTelemetryStore();
   const { activeSession, loadHistory, recordSample, markOfflineDropout } = useSessionStore();
 
   useEffect(() => {
     void loadHistory();
-  }, [loadHistory]);
+    // Auto-connect ke broker HiveMQ WSS saat web dibuka agar ESP32 langsung terbaca
+    connectMqtt();
+  }, [loadHistory, connectMqtt]);
 
   // Pipe live 4 Hz telemetry into active session recorder
   useEffect(() => {

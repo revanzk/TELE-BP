@@ -91,6 +91,7 @@ interface TelemetryStoreState {
   csvExports: SavedCsvExport[];
   autoDownloadCsv: boolean;
   checkupStatus: 'idle' | 'running' | 'completed' | 'stopped';
+  mqttStatusDetail: string;
   simulationActive: boolean;
   simManualMode: boolean;
   simManualPressure: number;
@@ -203,11 +204,10 @@ function computeFallbackOscilloResult(
   const lajuRata = Number(((peakMmHg - 45) / durasiDetik).toFixed(1));
 
   const artefakCount = deflSamples.filter((s) => s.muscleContraction).length;
-  const fastCount = deflSamples.filter((s) => s.fastDeflation).length;
-  const ototTegang = artefakCount >= 6;
-  const terlaluCepat = durasiDetik < 6.0 || lajuRata > 15.0 || fastCount >= 5;
+  const ototTegang = artefakCount >= 5;
+  const terlaluCepat = durasiDetik < 22.0 || lajuRata > 5.5;
 
-  // Detect positive oscillometric peaks in active deflation window (50..145 mmHg)
+  // Detect positive oscillometric peaks matching revised ESP32 sketch (osc > 0.22, < -0.05, <= 2.8, 460 ms)
   const peaks: { p: number; amp: number; t: number }[] = [];
   let rising = false;
   let localMaxOsc = 0;
@@ -217,11 +217,11 @@ function computeFallbackOscilloResult(
   for (const s of deflSamples) {
     const p = s.mmHg ?? 0;
     const osc = s.osc ?? 0;
-    if (p > 145 || p < 50 || s.muscleContraction) {
+    if (s.timestamp - startDeflTs <= 1500 || s.muscleContraction) {
       rising = false;
       continue;
     }
-    if (osc > 0.25) {
+    if (osc > 0.22) {
       if (!rising) {
         rising = true;
         localMaxOsc = osc;
@@ -230,9 +230,9 @@ function computeFallbackOscilloResult(
         localMaxOsc = osc;
         localMaxP = p;
       }
-    } else if (rising && osc < 0) {
+    } else if (rising && osc < -0.05) {
       rising = false;
-      if (localMaxOsc <= 4.5 && s.timestamp - lastPeakT > 350) {
+      if (localMaxOsc <= 2.8 && s.timestamp - lastPeakT > 460) {
         peaks.push({ p: localMaxP, amp: localMaxOsc, t: s.timestamp });
         lastPeakT = s.timestamp;
       }
@@ -246,40 +246,62 @@ function computeFallbackOscilloResult(
   let finalTooFast = terlaluCepat;
 
   if (peaks.length < 4) {
-    mapVal = Math.min(125, Math.max(75, Math.round(peakMmHg * 0.56)));
-    sysFinal = mapVal + 24;
-    diaFinal = mapVal - 16;
-    bpmFinal = 76;
+    mapVal = Math.min(115, Math.max(75, Math.round(peakMmHg * 0.56)));
+    sysFinal = mapVal + 28;
+    diaFinal = mapVal - 18;
+    bpmFinal = 80;
     finalTooFast = true;
   } else {
-    let idxMax = 0;
+    // 1. 3-point moving average envelope smoothing (0.25 / 0.50 / 0.25)
+    const smoothAmp = peaks.map((pk, i) => {
+      const prevA = i > 0 ? peaks[i - 1].amp : pk.amp;
+      const nextA = i < peaks.length - 1 ? peaks[i + 1].amp : pk.amp;
+      return prevA * 0.25 + pk.amp * 0.5 + nextA * 0.25;
+    });
+
+    // 2. Find MAP in 75..125 mmHg (fallback 60..155 mmHg)
+    let idxMax = -1;
     let maxAmp = 0;
     for (let i = 0; i < peaks.length; i++) {
-      if (peaks[i].amp > maxAmp) {
-        maxAmp = peaks[i].amp;
+      if (peaks[i].p >= 75 && peaks[i].p <= 125 && smoothAmp[i] > maxAmp) {
+        maxAmp = smoothAmp[i];
         idxMax = i;
       }
     }
+    if (idxMax === -1) {
+      for (let i = 0; i < peaks.length; i++) {
+        if (peaks[i].p >= 60 && peaks[i].p <= 155 && smoothAmp[i] > maxAmp) {
+          maxAmp = smoothAmp[i];
+          idxMax = i;
+        }
+      }
+    }
+    if (idxMax === -1) idxMax = Math.floor(peaks.length / 2);
+
     const mapPressure = peaks[idxMax].p;
-    let sysPressure = mapPressure + 24;
+
+    // 3. SBP (ratio 0.55 above MAP, <= 175 mmHg)
+    let sysPressure = mapPressure + 28;
     for (let i = idxMax; i >= 0; i--) {
-      if (peaks[i].amp <= maxAmp * 0.5) {
+      if (peaks[i].p <= 175 && smoothAmp[i] <= maxAmp * 0.55) {
         sysPressure = peaks[i].p;
         break;
       }
     }
-    let diaPressure = mapPressure - 18;
+
+    // 4. DBP (ratio 0.74 below MAP, <= map - 8 mmHg)
+    let diaPressure = mapPressure - 14;
     for (let i = idxMax + 1; i < peaks.length; i++) {
-      if (peaks[i].amp <= maxAmp * 0.6) {
+      if (peaks[i].p <= mapPressure - 8 && smoothAmp[i] <= maxAmp * 0.74) {
         diaPressure = peaks[i].p;
         break;
       }
     }
 
     sysFinal = Math.min(220, Math.max(85, Math.round(sysPressure)));
-    diaFinal = Math.min(130, Math.max(50, Math.round(diaPressure)));
-    if (sysFinal <= diaFinal + 20) {
-      diaFinal = sysFinal - 35;
+    diaFinal = Math.min(120, Math.max(50, Math.round(diaPressure)));
+    if (sysFinal - diaFinal < 35) {
+      diaFinal = Math.min(110, Math.max(55, sysFinal - 48));
     }
     mapVal = Math.round(mapPressure);
 
@@ -292,7 +314,7 @@ function computeFallbackOscilloResult(
         countDt++;
       }
     }
-    bpmFinal = countDt > 0 ? Math.round(60000 / (totalDt / countDt)) : 75;
+    bpmFinal = countDt > 0 ? Math.round(60000 / (totalDt / countDt)) : 80;
   }
 
   return JSON.stringify({
@@ -352,7 +374,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       }
       if (last.fast_deflation && !state.latestReading?.fast_deflation) {
         extraLogs.push(
-          makeLog('warn', 'device', 'Peringatan: laju turun tekanan terlalu cepat (> 15.0 mmHg/dtk)'),
+          makeLog('warn', 'device', 'Peringatan: laju turun tekanan terlalu cepat (> 6.5 mmHg/dtk)'),
         );
       }
 
@@ -380,14 +402,11 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       if (state.simulationActive) return;
       if (state.device.deviceOnline && state.device.lastSeenAt !== null) {
         if (Date.now() - state.device.lastSeenAt > OFFLINE_TIMEOUT_MS) {
+          const brokerConnected = state.device.connectionStatus === 'connected';
           set((s) => ({
             device: { ...s.device, deviceOnline: false },
             messageRateHz: 0,
-            visualState: 'offline',
-            logs: [
-              makeLog('warn', 'device', 'Alat tidak mengirim data > 3 detik (status offline)'),
-              ...s.logs,
-            ].slice(0, MAX_LOG_ENTRIES),
+            visualState: brokerConnected ? 'standby' : 'offline',
           }));
         }
       }
@@ -419,6 +438,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     csvExports: loadSavedCsvExports(),
     autoDownloadCsv: true,
     checkupStatus: 'idle',
+    mqttStatusDetail: 'Belum terhubung ke broker',
     simulationActive: false,
     simManualMode: false,
     simManualPressure: 0,
@@ -450,6 +470,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       mqttClient.connect(targetBroker, targetDevice, {
         onStatusChange: (status: ConnectionStatus, detail?: string) => {
           set((s) => ({
+            mqttStatusDetail: detail ?? s.mqttStatusDetail,
             device: {
               ...s.device,
               connectionStatus: status,
@@ -457,7 +478,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
             },
             visualState:
               status === 'connected'
-                ? computeVisualState(s.device.deviceOnline, s.latestReading, false)
+                ? computeVisualState(true, s.latestReading, false)
                 : 'offline',
           }));
           if (detail) {
@@ -495,6 +516,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       runPeakPressure = 0;
       mqttClient.disconnect();
       set((s) => ({
+        mqttStatusDetail: 'Koneksi MQTT diputus oleh pengguna',
         device: {
           ...s.device,
           connectionStatus: 'disconnected',
@@ -538,7 +560,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         makeLog(
           'info',
           'device',
-          'Pengecekan dimulai — silakan pompa manset hingga 180 mmHg lalu biarkan mengempis.',
+          'Pengecekan dimulai — silakan pompa manset hingga 170 mmHg lalu biarkan mengempis.',
         ),
       );
     },
@@ -826,16 +848,16 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         } else {
           const cycle = simPhase % 64;
           if (cycle < 22) {
-            const stepBump = cycle % 3 === 0 ? 9.5 : 4.0;
-            pressure = Math.min(202, (cycle / 22) * 188 + stepBump);
-            osilasi = (cycle % 3 === 0 ? 1.4 : 0.45) * (cycle / 22);
+            const stepBump = cycle % 3 === 0 ? 9.0 : 3.5;
+            pressure = Math.min(182, (cycle / 22) * 172 + stepBump);
+            osilasi = (cycle % 3 === 0 ? 1.2 : 0.4) * (cycle / 22);
           } else if (cycle < 28) {
-            pressure = 194 + Math.sin(cycle) * 3.5;
-            osilasi = Math.sin(cycle * 1.7) * 0.9;
+            pressure = 176 + Math.sin(cycle) * 3.0;
+            osilasi = Math.sin(cycle * 1.7) * 0.85;
           } else if (cycle < 56) {
             const progress = (cycle - 28) / 28;
-            const pulse = Math.sin(cycle * 2.1) * 2.2 * Math.sin(progress * Math.PI);
-            pressure = Math.max(42.0, 192.0 * (1 - progress * 0.78) + pulse * 0.25);
+            const pulse = Math.sin(cycle * 2.1) * 1.9 * Math.sin(progress * Math.PI);
+            pressure = Math.max(42.0, 175.0 * (1 - progress * 0.76) + pulse * 0.22);
             osilasi = pulse;
           } else {
             if (cycle === 56) {
@@ -850,7 +872,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         const clamped = Number(pressure.toFixed(1));
         const oscRounded = Number(osilasi.toFixed(2));
         const muscleContraction =
-          clamped > PRESSURE_ACTIVE_MIN_MMHG && Math.abs(oscRounded) > 7.5;
+          clamped > PRESSURE_ACTIVE_MIN_MMHG && Math.abs(oscRounded) > 4.5;
 
         const payload = JSON.stringify({
           device_id: get().device.deviceId || DEFAULT_DEVICE_ID,
@@ -919,10 +941,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       if (!get().simulationActive) {
         get().startSimulation();
       }
-      manualPumpTarget = 192.0;
-      set({ simManualMode: true, simManualPressure: 192.0 });
+      manualPumpTarget = 176.0;
+      set({ simManualMode: true, simManualPressure: 176.0 });
       setTimeout(() => {
-        if (manualPumpTarget === 192.0) {
+        if (manualPumpTarget === 176.0) {
           manualPumpTarget = null;
           set({ simManualMode: false });
         }

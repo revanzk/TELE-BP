@@ -55,7 +55,7 @@ export function LiveReadout({
   const statusPillLabel = isSensorError
     ? 'Error HX710B'
     : isTriggered
-      ? 'Batas ≥180'
+      ? 'Batas ≥170'
       : isMuscleArtifact
         ? 'Otot Tegang'
         : isFastDeflation
@@ -217,7 +217,7 @@ export function LiveReadout({
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FFD166]" aria-hidden="true" />
             <div>
-              <p className="font-semibold">Turun Terlalu Cepat (&gt; 15.0 mmHg/dtk)</p>
+              <p className="font-semibold">Turun Terlalu Cepat (&gt; 6.5 mmHg/dtk)</p>
               <p className="text-white/85">Kencangkan sedikit katup pompa agar nadi terbaca stabil.</p>
             </div>
           </div>
@@ -226,14 +226,14 @@ export function LiveReadout({
             role="alert"
             className="rounded-xl border border-white/30 bg-white/14 p-2 text-[10.5px] leading-relaxed text-white"
           >
-            <p className="font-semibold">Batas 180 mmHg Tercapai — Berhenti Memompa</p>
+            <p className="font-semibold">Batas 170 mmHg Tercapai — Berhenti Memompa</p>
             <p className="mt-0.5 text-white/85">
-              Selaras dengan LED merah ESP32. Buka katup perlahan untuk penurunan.
+              Selaras dengan LED merah ESP32. Buka katup perlahan (ideal 2–4 mmHg/dtk).
             </p>
           </div>
         ) : (
           <p className="text-[10px] font-medium text-white/65">
-            Telemetri ESP32 · aktif 40–179 mmHg · batas 180
+            Telemetri ESP32 · aktif 40–169 mmHg · batas 170
           </p>
         )}
 

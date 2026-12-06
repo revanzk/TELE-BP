@@ -27,37 +27,44 @@ export class TeleBpMqttClient {
 
     const client = mqtt.connect(brokerUrl, {
       clean: true,
-      connectTimeout: 8000,
-      reconnectPeriod: 1500,
+      protocolVersion: 4,
+      keepalive: 30,
+      resubscribe: true,
+      connectTimeout: 10000,
+      reconnectPeriod: 2000,
       clientId: `telebp-web-${Math.random().toString(16).slice(2, 10)}`,
     });
 
     client.on('connect', () => {
       this.reconnectAttempt = 0;
-      callbacks.onStatusChange('connected', `Terhubung ke ${brokerUrl}`);
       client.subscribe(
         [TOPIC_RAW_PRESSURE, TOPIC_FINAL_RESULT, legacyTekananTopic, legacyStatusTopic],
         { qos: 0 },
         (err) => {
           if (err) {
             callbacks.onStatusChange('error', `Gagal subscribe topik: ${err.message}`);
+            return;
           }
+          callbacks.onStatusChange(
+            'connected',
+            `Terhubung ke ${brokerUrl} · Subscribe ${TOPIC_RAW_PRESSURE} & ${TOPIC_FINAL_RESULT}`,
+          );
         },
       );
     });
 
     client.on('reconnect', () => {
       this.reconnectAttempt += 1;
-      const nextDelay = Math.min(8000, 1000 * 2 ** Math.min(this.reconnectAttempt, 3));
+      const nextDelay = Math.min(8000, 1500 * 2 ** Math.min(this.reconnectAttempt - 1, 2));
       client.options.reconnectPeriod = nextDelay;
       callbacks.onStatusChange(
         'reconnecting',
-        `Menyambung ulang (percobaan #${this.reconnectAttempt}, jeda ${nextDelay / 1000} dtk)`,
+        `Menyambung ulang ke broker (percobaan #${this.reconnectAttempt})...`,
       );
     });
 
     client.on('offline', () => {
-      callbacks.onStatusChange('reconnecting', 'Koneksi broker terputus');
+      callbacks.onStatusChange('reconnecting', 'Koneksi broker terputus, mencoba menyambung ulang...');
     });
 
     client.on('error', (err) => {
@@ -91,6 +98,7 @@ export class TeleBpMqttClient {
   disconnect(): void {
     if (this.client) {
       try {
+        this.client.removeAllListeners();
         this.client.end(true);
       } catch {
         // Ignore teardown errors
