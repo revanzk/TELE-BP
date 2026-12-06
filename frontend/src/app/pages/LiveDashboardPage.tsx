@@ -95,10 +95,13 @@ export function LiveDashboardPage({
     latestFinalResult,
     rollingPoints,
     messageRateHz,
+    checkupStatus,
     simulationActive,
     visualState,
     connectMqtt,
     disconnectMqtt,
+    startCheckup,
+    stopCheckup,
     startSimulation,
     stopSimulation,
     triggerSimLimitPulse,
@@ -164,16 +167,42 @@ export function LiveDashboardPage({
           </h2>
           <p className="text-xs text-[#60768D]">
             Monitor tekanan manset realtime &amp; hologram 3D interaktif ·{' '}
-            {simulationActive
-              ? 'Mode simulasi 4 Hz aktif'
-              : device.deviceOnline
-                ? `Terhubung ke perangkat ${device.deviceId}`
-                : 'Siaga menunggu sinyal sensor ESP32 / simulasi'}
+            {checkupStatus === 'completed'
+              ? 'Pengetesan selesai & berhenti otomatis — klik tombol "Test" untuk mengukur lagi'
+              : checkupStatus === 'stopped'
+                ? 'Pengetesan dihentikan — klik tombol "Test" untuk memulai ulang'
+                : checkupStatus === 'running'
+                  ? simulationActive
+                    ? 'Simulasi pengetesan 4 Hz berjalan (otomatis berhenti setelah selesai)'
+                    : 'Pengetesan aktif — pompa manset hingga 180 mmHg lalu biarkan mengempis'
+                  : device.deviceOnline
+                    ? `Terhubung ke perangkat ${device.deviceId} — klik tombol "Test" untuk mulai`
+                    : 'Klik tombol "Test" untuk memulai pengetesan ESP32'}
           </p>
         </div>
 
         {/* Action Pills */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={startCheckup}
+            className="pill-blue-active inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white transition-all hover:scale-[1.01]"
+          >
+            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {checkupStatus === 'running' && !simulationActive ? 'Test (Aktif)' : 'Test'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={stopCheckup}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#F8BBD0] bg-[#FFF0F5] px-3.5 py-1.5 text-xs font-semibold text-[#D4174E] transition-all hover:bg-[#FFE3EC]"
+          >
+            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            <span>Stop</span>
+          </button>
+
           {!simulationActive ? (
             <button
               type="button"
@@ -238,10 +267,10 @@ export function LiveDashboardPage({
           <button
             type="button"
             onClick={onStartSessionTab}
-            className="pill-blue-active inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white transition-transform hover:scale-[1.01]"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/85 px-3.5 py-1.5 text-xs font-semibold text-[#186EC8] shadow-[0_4px_14px_rgba(24,78,136,0.08)] transition-all hover:bg-white"
           >
             <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Mulai Sesi Ukur</span>
+            <span>Sesi Ukur</span>
           </button>
         </div>
       </div>

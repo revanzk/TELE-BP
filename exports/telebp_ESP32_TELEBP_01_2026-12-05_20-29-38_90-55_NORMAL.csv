@@ -1,0 +1,15 @@
+record_type,timestamp_iso,elapsed_s,device_id,mmHg,osc,muscle_contraction,fast_deflation,systolic_mmHg,diastolic_mmHg,heart_rate_bpm,map_mmHg,deflation_rate_mmHg_s,status
+RAW,2026-12-05T13:29:36.930Z,0.000,ESP32_TELEBP_01,56.3,0.57,false,false,,,,,,
+RAW,2026-12-05T13:29:37.067Z,0.137,ESP32_TELEBP_01,57.7,1.03,false,false,,,,,,
+RAW,2026-12-05T13:29:37.374Z,0.444,ESP32_TELEBP_01,58.6,0.16,false,false,,,,,,
+RAW,2026-12-05T13:29:37.492Z,0.562,ESP32_TELEBP_01,58.3,-0.26,false,false,,,,,,
+RAW,2026-12-05T13:29:37.601Z,0.671,ESP32_TELEBP_01,57.9,-0.26,false,false,,,,,,
+RAW,2026-12-05T13:29:37.747Z,0.817,ESP32_TELEBP_01,58.3,0.14,false,false,,,,,,
+RAW,2026-12-05T13:29:37.869Z,0.939,ESP32_TELEBP_01,58.8,0.08,false,false,,,,,,
+RAW,2026-12-05T13:29:37.954Z,1.024,ESP32_TELEBP_01,58.1,-0.31,false,false,,,,,,
+RAW,2026-12-05T13:29:38.270Z,1.340,ESP32_TELEBP_01,58.1,0.00,false,false,,,,,,
+RAW,2026-12-05T13:29:38.366Z,1.436,ESP32_TELEBP_01,58.1,0.06,false,false,,,,,,
+RAW,2026-12-05T13:29:38.574Z,1.644,ESP32_TELEBP_01,57.5,-0.27,false,false,,,,,,
+RAW,2026-12-05T13:29:38.680Z,1.750,ESP32_TELEBP_01,55.0,-1.09,false,false,,,,,,
+RAW,2026-12-05T13:29:38.724Z,1.794,ESP32_TELEBP_01,48.1,-2.02,false,false,,,,,,
+FINAL_RESULT,2026-12-05T13:29:38.977Z,2.047,ESP32_TELEBP_01,,,false,false,90,55,92,63,13.8,NORMAL

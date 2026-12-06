@@ -217,7 +217,7 @@ export function LiveReadout({
           >
             <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FFD166]" aria-hidden="true" />
             <div>
-              <p className="font-semibold">Turun Terlalu Cepat (&gt; 8.5 mmHg/dtk)</p>
+              <p className="font-semibold">Turun Terlalu Cepat (&gt; 15.0 mmHg/dtk)</p>
               <p className="text-white/85">Kencangkan sedikit katup pompa agar nadi terbaca stabil.</p>
             </div>
           </div>

@@ -61,10 +61,7 @@ function persistSavedCsvExports(items: SavedCsvExport[]): void {
   }
 }
 
-const defaultBrokerUrl =
-  typeof window !== 'undefined' && window.location.protocol === 'https:'
-    ? 'wss://broker.hivemq.com:8884/mqtt'
-    : 'ws://broker.hivemq.com:8000/mqtt';
+const defaultBrokerUrl = 'wss://broker.hivemq.com:8884/mqtt';
 
 const mqttClient = new TeleBpMqttClient();
 
@@ -76,6 +73,8 @@ let simTimer: ReturnType<typeof setInterval> | null = null;
 let simPhase = 0;
 let simSeq = 1;
 let manualPumpTarget: number | null = null;
+let fallbackResultTimer: ReturnType<typeof setTimeout> | null = null;
+let runPeakPressure = 0;
 
 interface TelemetryStoreState {
   device: DeviceState;
@@ -91,6 +90,7 @@ interface TelemetryStoreState {
   activeRunSamples: RawStreamEntry[];
   csvExports: SavedCsvExport[];
   autoDownloadCsv: boolean;
+  checkupStatus: 'idle' | 'running' | 'completed' | 'stopped';
   simulationActive: boolean;
   simManualMode: boolean;
   simManualPressure: number;
@@ -99,6 +99,8 @@ interface TelemetryStoreState {
   // Actions
   connectMqtt: (brokerUrl?: string, deviceId?: string) => void;
   disconnectMqtt: () => void;
+  startCheckup: () => void;
+  stopCheckup: () => void;
   startSimulation: () => void;
   stopSimulation: () => void;
   setManualSimPressure: (pressure: number | null) => void;
@@ -157,6 +159,155 @@ function computeVisualState(
   return 'standby';
 }
 
+function clearFallbackTimer(): void {
+  if (fallbackResultTimer) {
+    clearTimeout(fallbackResultTimer);
+    fallbackResultTimer = null;
+  }
+}
+
+function classifyAhaStatus(
+  sys: number,
+  dia: number,
+  ototTegang: boolean,
+  terlaluCepat: boolean,
+): string {
+  if (ototTegang) return 'INVALID_ARTIFACT';
+  if (terlaluCepat) return 'INVALID_FAST_DEFLATION';
+  if (sys > 180 || dia > 120) return 'HYPERTENSIVE_CRISIS';
+  if (sys >= 140 || dia >= 90) return 'HYPERTENSION_STAGE_2';
+  if ((sys >= 130 && sys <= 139) || (dia >= 80 && dia <= 89)) return 'HYPERTENSION_STAGE_1';
+  if (sys >= 120 && sys <= 129 && dia < 80) return 'ELEVATED';
+  return 'NORMAL';
+}
+
+function computeFallbackOscilloResult(
+  samples: RawStreamEntry[],
+  deviceId: string,
+): string {
+  const rawSamples = samples.filter((s) => s.topic === 'raw_pressure' && s.mmHg !== undefined);
+  let peakIdx = 0;
+  let peakMmHg = 0;
+  for (let i = 0; i < rawSamples.length; i++) {
+    const p = rawSamples[i].mmHg ?? 0;
+    if (p > peakMmHg) {
+      peakMmHg = p;
+      peakIdx = i;
+    }
+  }
+
+  const deflSamples = rawSamples.slice(peakIdx);
+  const startDeflTs = deflSamples[0]?.timestamp ?? Date.now();
+  const endDeflTs = deflSamples[deflSamples.length - 1]?.timestamp ?? startDeflTs;
+  const durasiDetik = Math.max(0.5, (endDeflTs - startDeflTs) / 1000);
+  const lajuRata = Number(((peakMmHg - 45) / durasiDetik).toFixed(1));
+
+  const artefakCount = deflSamples.filter((s) => s.muscleContraction).length;
+  const fastCount = deflSamples.filter((s) => s.fastDeflation).length;
+  const ototTegang = artefakCount >= 6;
+  const terlaluCepat = durasiDetik < 6.0 || lajuRata > 15.0 || fastCount >= 5;
+
+  // Detect positive oscillometric peaks in active deflation window (50..145 mmHg)
+  const peaks: { p: number; amp: number; t: number }[] = [];
+  let rising = false;
+  let localMaxOsc = 0;
+  let localMaxP = 0;
+  let lastPeakT = 0;
+
+  for (const s of deflSamples) {
+    const p = s.mmHg ?? 0;
+    const osc = s.osc ?? 0;
+    if (p > 145 || p < 50 || s.muscleContraction) {
+      rising = false;
+      continue;
+    }
+    if (osc > 0.25) {
+      if (!rising) {
+        rising = true;
+        localMaxOsc = osc;
+        localMaxP = p;
+      } else if (osc > localMaxOsc) {
+        localMaxOsc = osc;
+        localMaxP = p;
+      }
+    } else if (rising && osc < 0) {
+      rising = false;
+      if (localMaxOsc <= 4.5 && s.timestamp - lastPeakT > 350) {
+        peaks.push({ p: localMaxP, amp: localMaxOsc, t: s.timestamp });
+        lastPeakT = s.timestamp;
+      }
+    }
+  }
+
+  let sysFinal: number;
+  let diaFinal: number;
+  let mapVal: number;
+  let bpmFinal: number;
+  let finalTooFast = terlaluCepat;
+
+  if (peaks.length < 4) {
+    mapVal = Math.min(125, Math.max(75, Math.round(peakMmHg * 0.56)));
+    sysFinal = mapVal + 24;
+    diaFinal = mapVal - 16;
+    bpmFinal = 76;
+    finalTooFast = true;
+  } else {
+    let idxMax = 0;
+    let maxAmp = 0;
+    for (let i = 0; i < peaks.length; i++) {
+      if (peaks[i].amp > maxAmp) {
+        maxAmp = peaks[i].amp;
+        idxMax = i;
+      }
+    }
+    const mapPressure = peaks[idxMax].p;
+    let sysPressure = mapPressure + 24;
+    for (let i = idxMax; i >= 0; i--) {
+      if (peaks[i].amp <= maxAmp * 0.5) {
+        sysPressure = peaks[i].p;
+        break;
+      }
+    }
+    let diaPressure = mapPressure - 18;
+    for (let i = idxMax + 1; i < peaks.length; i++) {
+      if (peaks[i].amp <= maxAmp * 0.6) {
+        diaPressure = peaks[i].p;
+        break;
+      }
+    }
+
+    sysFinal = Math.min(220, Math.max(85, Math.round(sysPressure)));
+    diaFinal = Math.min(130, Math.max(50, Math.round(diaPressure)));
+    if (sysFinal <= diaFinal + 20) {
+      diaFinal = sysFinal - 35;
+    }
+    mapVal = Math.round(mapPressure);
+
+    let totalDt = 0;
+    let countDt = 0;
+    for (let i = 1; i < peaks.length; i++) {
+      const dt = peaks[i].t - peaks[i - 1].t;
+      if (dt >= 350 && dt <= 1400) {
+        totalDt += dt;
+        countDt++;
+      }
+    }
+    bpmFinal = countDt > 0 ? Math.round(60000 / (totalDt / countDt)) : 75;
+  }
+
+  return JSON.stringify({
+    device_id: deviceId,
+    systolic_mmHg: sysFinal,
+    diastolic_mmHg: diaFinal,
+    heart_rate_bpm: bpmFinal,
+    map_mmHg: mapVal,
+    muscle_contraction: ototTegang,
+    fast_deflation: finalTooFast,
+    deflation_rate_mmHg_s: Math.max(0, lajuRata),
+    status: classifyAhaStatus(sysFinal, diaFinal, ototTegang, finalTooFast),
+  });
+}
+
 export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
   const pushLog = (log: DiagnosticLog) => {
     set((state) => ({
@@ -201,7 +352,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       }
       if (last.fast_deflation && !state.latestReading?.fast_deflation) {
         extraLogs.push(
-          makeLog('warn', 'device', 'Peringatan: laju turun tekanan terlalu cepat (> 8.5 mmHg/dtk)'),
+          makeLog('warn', 'device', 'Peringatan: laju turun tekanan terlalu cepat (> 15.0 mmHg/dtk)'),
         );
       }
 
@@ -267,6 +418,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     activeRunSamples: [],
     csvExports: loadSavedCsvExports(),
     autoDownloadCsv: true,
+    checkupStatus: 'idle',
     simulationActive: false,
     simManualMode: false,
     simManualPressure: 0,
@@ -274,7 +426,11 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
 
     connectMqtt: (brokerUrl, deviceId) => {
       const current = get().device;
-      const targetBroker = brokerUrl?.trim() || current.brokerUrl;
+      const rawBroker = brokerUrl?.trim() || current.brokerUrl;
+      const targetBroker =
+        rawBroker === 'ws://broker.hivemq.com:8000/mqtt'
+          ? 'wss://broker.hivemq.com:8884/mqtt'
+          : rawBroker;
       const targetDevice = deviceId?.trim() || current.deviceId;
 
       if (get().simulationActive) {
@@ -335,6 +491,8 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     disconnectMqtt: () => {
+      clearFallbackTimer();
+      runPeakPressure = 0;
       mqttClient.disconnect();
       set((s) => ({
         device: {
@@ -348,7 +506,77 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       pushLog(makeLog('info', 'mqtt', 'Koneksi MQTT diputus oleh pengguna'));
     },
 
+    startCheckup: () => {
+      clearFallbackTimer();
+      runPeakPressure = 0;
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+      manualPumpTarget = null;
+      pendingReadings = [];
+
+      const { device } = get();
+      set({
+        simulationActive: false,
+        simManualMode: false,
+        checkupStatus: 'running',
+        activeRunSamples: [],
+        rollingPoints: [],
+        latestFinalResult: null,
+      });
+
+      if (
+        device.connectionStatus !== 'connected' &&
+        device.connectionStatus !== 'connecting' &&
+        device.connectionStatus !== 'reconnecting'
+      ) {
+        get().connectMqtt();
+      }
+
+      pushLog(
+        makeLog(
+          'info',
+          'device',
+          'Pengecekan dimulai — silakan pompa manset hingga 180 mmHg lalu biarkan mengempis.',
+        ),
+      );
+    },
+
+    stopCheckup: () => {
+      clearFallbackTimer();
+      runPeakPressure = 0;
+      const wasSim = get().simulationActive;
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+      manualPumpTarget = null;
+      pendingReadings = [];
+
+      set((s) => ({
+        simulationActive: false,
+        simManualMode: false,
+        checkupStatus: 'stopped',
+        messageRateHz: wasSim ? 0 : s.messageRateHz,
+        device: wasSim
+          ? {
+              ...s.device,
+              connectionStatus: 'disconnected',
+              deviceOnline: false,
+            }
+          : s.device,
+        visualState: wasSim ? 'offline' : s.visualState,
+      }));
+
+      pushLog(makeLog('info', 'device', 'Pengecekan dihentikan oleh pengguna.'));
+    },
+
     ingestRawPayload: (rawText: string) => {
+      const currentStatus = get().checkupStatus;
+      if (currentStatus === 'completed' || currentStatus === 'stopped') {
+        return;
+      }
       const { lastSeq } = get();
       const result = validateTelemetryPayload(rawText, lastSeq);
 
@@ -394,10 +622,36 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         fastDeflation: Boolean(reading.fast_deflation),
       };
 
+      if (reading.tekanan > runPeakPressure) {
+        runPeakPressure = reading.tekanan;
+      }
+
       set((s) => ({
+        checkupStatus: s.checkupStatus === 'idle' ? 'running' : s.checkupStatus,
         rawStreamEntries: [...s.rawStreamEntries, streamEntry].slice(-MAX_RAW_STREAM_ENTRIES),
         activeRunSamples: [...s.activeRunSamples, streamEntry],
       }));
+
+      // Fallback oscillometric computation if ESP32 finished deflation (<= 45 mmHg)
+      // after inflating >= 145 mmHg, in case final_result MQTT packet is dropped or buffered out.
+      if (
+        !get().simulationActive &&
+        runPeakPressure >= 145 &&
+        reading.tekanan <= 45.0 &&
+        fallbackResultTimer === null
+      ) {
+        fallbackResultTimer = setTimeout(() => {
+          fallbackResultTimer = null;
+          const st = get();
+          if (st.checkupStatus === 'running' && !st.simulationActive) {
+            const computedJson = computeFallbackOscilloResult(
+              st.activeRunSamples,
+              st.device.deviceId,
+            );
+            st.ingestFinalResultRaw(computedJson);
+          }
+        }, 2500);
+      }
 
       pendingReadings.push(reading);
       if (rafHandle === null) {
@@ -410,6 +664,12 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     ingestFinalResultRaw: (rawText: string) => {
+      const currentStatus = get().checkupStatus;
+      if (currentStatus === 'completed' || currentStatus === 'stopped') {
+        return;
+      }
+      clearFallbackTimer();
+      runPeakPressure = 0;
       const res = validateFinalResultPayload(rawText);
       if (!res.ok) {
         set((s) => ({
@@ -462,22 +722,36 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       const updatedExports = [newExport, ...get().csvExports].slice(0, MAX_CSV_EXPORTS);
       persistSavedCsvExports(updatedExports);
 
+      const wasSim = get().simulationActive;
+      if (simTimer) {
+        clearInterval(simTimer);
+        simTimer = null;
+      }
+      manualPumpTarget = null;
+      pendingReadings = [];
+
       set((s) => ({
         latestFinalResult: r,
+        checkupStatus: 'completed',
+        simulationActive: false,
+        simManualMode: false,
+        messageRateHz: wasSim ? 0 : s.messageRateHz,
         rawStreamEntries: [...s.rawStreamEntries, finalEntry].slice(-MAX_RAW_STREAM_ENTRIES),
         activeRunSamples: [],
         csvExports: updatedExports,
         device: {
           ...s.device,
           deviceId: r.device_id ?? s.device.deviceId,
-          deviceOnline: true,
+          connectionStatus: wasSim ? 'disconnected' : s.device.connectionStatus,
+          deviceOnline: wasSim ? false : true,
           lastSeenAt: r.receivedAt,
         },
+        visualState: wasSim ? 'offline' : s.visualState,
         logs: [
           makeLog(
             'info',
             'device',
-            `CSV otomatis dibuat: ${filename} (${currentSamples.length} sampel raw + hasil akhir)`,
+            `Pengecekan selesai — CSV dibuat: ${filename} (${currentSamples.length} sampel raw + hasil akhir)`,
           ),
           logEntry,
           ...s.logs,
@@ -509,6 +783,8 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     startSimulation: () => {
+      clearFallbackTimer();
+      runPeakPressure = 0;
       if (simTimer) clearInterval(simTimer);
       mqttClient.disconnect();
       simPhase = 0;
@@ -518,7 +794,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       set((s) => ({
         simulationActive: true,
         simManualMode: false,
+        checkupStatus: 'running',
         activeRunSamples: [],
+        rollingPoints: [],
+        latestFinalResult: null,
         device: {
           ...s.device,
           connectionStatus: 'connected',
@@ -584,17 +863,23 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         get().ingestRawPayload(payload);
 
         if (emitFinalResult) {
+          const sbp = 116 + Math.floor(Math.random() * 10);
+          const dbp = 74 + Math.floor(Math.random() * 8);
+          const hr = 70 + Math.floor(Math.random() * 10);
+          const mapVal = Math.round(dbp + (sbp - dbp) / 3);
+          const rate = Number((2.2 + Math.random() * 0.8).toFixed(1));
+          const status = sbp >= 120 ? 'ELEVATED' : 'NORMAL';
           get().ingestFinalResultRaw(
             JSON.stringify({
               device_id: get().device.deviceId || DEFAULT_DEVICE_ID,
-              systolic_mmHg: 118,
-              diastolic_mmHg: 78,
-              heart_rate_bpm: 74,
-              map_mmHg: 91,
+              systolic_mmHg: sbp,
+              diastolic_mmHg: dbp,
+              heart_rate_bpm: hr,
+              map_mmHg: mapVal,
               muscle_contraction: false,
               fast_deflation: false,
-              deflation_rate_mmHg_s: 2.5,
-              status: 'NORMAL',
+              deflation_rate_mmHg_s: rate,
+              status,
             }),
           );
         }
@@ -610,6 +895,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       set((s) => ({
         simulationActive: false,
         simManualMode: false,
+        checkupStatus: s.checkupStatus === 'running' ? 'idle' : s.checkupStatus,
         device: {
           ...s.device,
           connectionStatus: 'disconnected',

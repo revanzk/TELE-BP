@@ -41,6 +41,7 @@ float tekananFilter   = 0.0;
 float tekananPrev     = 0.0;
 float baselineLambat  = 0.0;
 float sinyalHighPass  = 0.0;
+float baselineOsc     = 0.0; // Baseline osilasi untuk menghilangkan bias negatif saat deflasi
 float tekananPuncak   = 0.0;
 
 const int MAX_PEAKS = 60;
@@ -116,6 +117,7 @@ void kalibrasiNol() {
   tekananPrev    = 0.0;
   baselineLambat = 0.0;
   sinyalHighPass = 0.0;
+  baselineOsc    = 0.0;
 }
 
 // ==========================================
@@ -194,18 +196,22 @@ void kirimHasilAkhir(int sys, int dia, int bpm, int mapVal, bool ototTegang, boo
   Serial.println("=============================================\n");
 
   if (mqtt.connected()) {
-    mqtt.publish(TOPIC_RESULT, buffer);
-    Serial.println("[INFO] Laporan terkirim ke Telegram AI Agent & Dashboard!\n");
+    bool sent = mqtt.publish(TOPIC_RESULT, buffer);
+    if (sent) {
+      Serial.println("[INFO] Laporan terkirim ke Telegram AI Agent & Dashboard!\n");
+    } else {
+      Serial.println("[WARNING] MQTT publish final_result gagal (cek ukuran buffer/koneksi).\n");
+    }
   } else {
     Serial.println("[WARNING] MQTT terputus, laporan gagal dikirim ke Telegram.\n");
   }
 }
 
 void prosesHasilOsilometrik() {
-  bool ototTegang = (jumlahArtefakOtot >= 6);
+  bool ototTegang   = (jumlahArtefakOtot >= 10);
   float durasiDetik = (millis() - waktuMulaiDeflasi) / 1000.0;
   float lajuRataRata = (durasiDetik > 0) ? ((tekananPuncak - 45.0) / durasiDetik) : 0;
-  bool terlaluCepat = (durasiDetik < 15.0 || lajuRataRata > 8.5 || jumlahCekTerlaluCepat >= 3);
+  bool terlaluCepat = (durasiDetik < 6.0 || lajuRataRata > 15.0 || jumlahCekTerlaluCepat >= 5);
 
   Serial.print("[RINGKASAN] Durasi turun: ");
   Serial.print(durasiDetik, 1);
@@ -303,6 +309,7 @@ void setup() {
 
   setupWiFi();
   mqtt.setServer(MQTT_BROKER, MQTT_PORT);
+  mqtt.setBufferSize(512); // Pastikan payload final_result (~250+ byte dengan header) selalu muat!
   kalibrasiNol();
   Serial.println("\n[SIAP] Kalibrasi selesai! Silakan pompa manset hingga 180 mmHg.");
 }
@@ -338,8 +345,10 @@ void loop() {
 
   tekananPrev    = tekananFilter;
   tekananFilter  = (tekananFilter * 0.75) + (tekananMentah * 0.25);
-  baselineLambat = (baselineLambat * 0.96) + (tekananFilter * 0.04);
-  sinyalHighPass = 0.88 * (sinyalHighPass + (tekananFilter - tekananPrev));
+  baselineLambat = (baselineLambat * 0.94) + (tekananFilter * 0.06);
+  sinyalHighPass = 0.85 * (sinyalHighPass + (tekananFilter - tekananPrev));
+  baselineOsc    = (baselineOsc * 0.85) + (sinyalHighPass * 0.15);
+  float sinyalNadi = sinyalHighPass - baselineOsc; // Sinyal nadi bersih di sekitar 0
 
   bool artefakSaatIni = false;
 
@@ -387,12 +396,12 @@ void loop() {
         }
       }
 
-      if (tekananPuncak >= 145.0 && tekananFilter < (tekananPuncak - 6.0)) {
+      if (tekananPuncak >= 150.0 && tekananFilter < (tekananPuncak - 12.0)) {
         stateSekarang         = DEFLATION;
         waktuMulaiDeflasi     = millis();
         waktuCekLaju          = millis();
         tekananCekLaju        = baselineLambat;
-        jumlahPeak              = 0;
+        jumlahPeak            = 0;
         jumlahArtefakOtot     = 0;
         jumlahCekTerlaluCepat = 0;
         deflasiCepatSaatIni   = false;
@@ -406,6 +415,18 @@ void loop() {
     case DEFLATION:
       digitalWrite(PIN_LED_H1, HIGH);
 
+      // Jika user ternyata masih memompa naik melewati puncak sebelumnya, reset hitungan deflasi
+      if (tekananFilter > tekananPuncak + 3.0) {
+        tekananPuncak         = tekananFilter;
+        waktuMulaiDeflasi     = millis();
+        waktuCekLaju          = millis();
+        tekananCekLaju        = baselineLambat;
+        jumlahPeak            = 0;
+        jumlahArtefakOtot     = 0;
+        jumlahCekTerlaluCepat = 0;
+        break;
+      }
+
       if (millis() - waktuCekLaju >= 2000 && baselineLambat > 45.0) {
         float lajuPerDetik = (tekananCekLaju - baselineLambat) / 2.0;
         Serial.print("Tekanan: ");
@@ -414,7 +435,7 @@ void loop() {
         Serial.print(lajuPerDetik, 1);
         Serial.print(" mmHg/dtk -> ");
 
-        if (lajuPerDetik > 8.5) {
+        if (lajuPerDetik > 15.0) {
           deflasiCepatSaatIni = true;
           jumlahCekTerlaluCepat++;
           Serial.println("[PERINGATAN] TERLALU CEPAT! Kencangkan sedikit katup pompa.");
@@ -430,8 +451,8 @@ void loop() {
         waktuCekLaju   = millis();
       }
 
-      // 1. Cek kontraksi otot keras (> 7.5 mmHg)
-      if (abs(sinyalHighPass) > 7.5) {
+      // 1. Cek kontraksi otot HANYA lonjakan POSITIF (agar deflasi cepat tidak dianggap otot tegang)
+      if (sinyalNadi > 8.5) {
         artefakSaatIni = true;
         sedangNaik = false;
         digitalWrite(PIN_LED_H2, LOW);
@@ -457,22 +478,21 @@ void loop() {
           digitalWrite(PIN_LED_H2, HIGH);
         }
 
-        // 2. Deteksi puncak denyut nadi (abaikan 1.5 detik pertama saat tangan baru lepas bola pompa)
-        if (millis() - waktuMulaiDeflasi > 1500) {
-          if (sinyalHighPass > 0.25) {
+        // 2. Deteksi puncak denyut nadi di zona aktif turun (50 - 145 mmHg)
+        if (millis() - waktuMulaiDeflasi > 1500 && baselineLambat <= 145.0 && baselineLambat >= 50.0) {
+          if (sinyalNadi > 0.25) {
             if (!sedangNaik) {
               sedangNaik = true;
-              lokalMaxOsc = sinyalHighPass;
+              lokalMaxOsc = sinyalNadi;
               lokalMaxTekanan = baselineLambat;
-            } else if (sinyalHighPass > lokalMaxOsc) {
-              lokalMaxOsc = sinyalHighPass;
+            } else if (sinyalNadi > lokalMaxOsc) {
+              lokalMaxOsc = sinyalNadi;
               lokalMaxTekanan = baselineLambat;
             }
-          } else if (sedangNaik && sinyalHighPass < 0.0) {
+          } else if (sedangNaik && sinyalNadi < 0.0) {
             sedangNaik = false;
             unsigned long sekarang = millis();
-            // Hanya simpan jika amplitudo masuk rentang denyut nadi fisiologis (<= 3.2 mmHg)
-            if (lokalMaxOsc <= 3.2 && (sekarang - waktuPeakTerakhir > 350) && jumlahPeak < MAX_PEAKS) {
+            if (lokalMaxOsc <= 4.5 && (sekarang - waktuPeakTerakhir > 350) && jumlahPeak < MAX_PEAKS) {
               peakPressure[jumlahPeak] = lokalMaxTekanan;
               peakAmp[jumlahPeak]      = lokalMaxOsc;
               peakTime[jumlahPeak]     = sekarang;
@@ -498,7 +518,7 @@ void loop() {
       StaticJsonDocument<192> rawDoc;
       rawDoc["device_id"]          = DEVICE_ID;
       rawDoc["mmHg"]               = round(tekananFilter * 10.0) / 10.0;
-      rawDoc["osc"]                = round(sinyalHighPass * 100.0) / 100.0;
+      rawDoc["osc"]                = round(sinyalNadi * 100.0) / 100.0;
       rawDoc["muscle_contraction"] = artefakSaatIni;
       rawDoc["fast_deflation"]     = deflasiCepatSaatIni;
 

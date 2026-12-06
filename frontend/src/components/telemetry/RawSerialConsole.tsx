@@ -21,6 +21,7 @@ export function RawSerialConsole() {
     activeRunSamples,
     csvExports,
     autoDownloadCsv,
+    checkupStatus,
     clearRawStream,
     setAutoDownloadCsv,
     deleteCsvExport,
@@ -36,21 +37,33 @@ export function RawSerialConsole() {
     scrollBoxRef.current.scrollTop = scrollBoxRef.current.scrollHeight;
   }, [rawStreamEntries, autoScroll]);
 
+  const statusBadge =
+    checkupStatus === 'running'
+      ? { label: 'AKTIF', className: 'bg-[#134E4A] text-[#5EEAD4]' }
+      : checkupStatus === 'completed'
+        ? { label: 'SELESAI · Klik Test', className: 'bg-[#1E3A5F] text-[#93C5FD]' }
+        : { label: 'STOP / SIAGA', className: 'bg-white/10 text-[#9FB5CC]' };
+
   return (
     <section
       aria-label="Serial Monitor Raw Data dan Arsip CSV"
       className="grid gap-3.5 lg:grid-cols-12"
     >
-      {/* Left 7 cols: Live Serial Monitor style raw output */}
+      {/* Left 7 cols: Arduino IDE style Serial Monitor */}
       <div className="flex flex-col overflow-hidden rounded-[22px] border border-[#1E334B] bg-[#0B1420] text-[#D8E7F8] shadow-[0_14px_34px_rgba(9,21,36,0.22)] lg:col-span-7">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0F1C2C] px-4 py-2.5">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Terminal className="h-4 w-4 text-[#4AE3C6]" aria-hidden="true" />
             <h3 className="text-xs font-bold tracking-wide text-white">
-              Serial Monitor · Raw Data ESP32
+              Serial Monitor · Output ESP32 (115200)
             </h3>
             <span className="rounded-full bg-[#182B42] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#7AD6FF]">
-              {activeRunSamples.length} sampel aktif
+              {activeRunSamples.length} sampel
+            </span>
+            <span
+              className={`rounded-full px-2 py-0.5 font-mono-tabular text-[10px] font-semibold ${statusBadge.className}`}
+            >
+              {statusBadge.label}
             </span>
           </div>
 
@@ -93,9 +106,12 @@ export function RawSerialConsole() {
           className="h-64 space-y-1 overflow-y-auto px-4 py-3 font-mono-tabular text-[11px] leading-relaxed"
         >
           {rawStreamEntries.length === 0 ? (
-            <p className="text-[#6F8AA8]">
-              // Menunggu stream raw_pressure / final_result dari ESP32 atau Simulasi 4 Hz...
-            </p>
+            <div className="space-y-1 text-[#6F8AA8]">
+              <p>[SIAP] Klik tombol &quot;Test&quot; di atas untuk memulai pengetesan ESP32.</p>
+              <p className="text-[10.5px] opacity-80">
+                // Setiap data tekanan (raw_pressure) dan HASIL AKHIR dari ESP32 akan tampil di sini seperti Serial Monitor Arduino IDE.
+              </p>
+            </div>
           ) : (
             rawStreamEntries.map((entry) => {
               const timeStr = formatSerialTime(entry.timestamp);
@@ -106,40 +122,67 @@ export function RawSerialConsole() {
                 return (
                   <div
                     key={entry.id}
-                    className={`rounded-lg border px-2.5 py-1.5 ${
+                    className={`my-1.5 rounded-lg border px-3 py-2 whitespace-pre-wrap ${
                       isInvalid
                         ? 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#FDE68A]'
                         : 'border-[#34D399]/35 bg-[#10B981]/12 text-[#A7F3D0]'
                     }`}
                   >
                     <div className="font-semibold">
-                      [{timeStr}] HASIL AKHIR | {Math.round(r.systolic_mmHg)}/
-                      {Math.round(r.diastolic_mmHg)} mmHg | HR {Math.round(r.heart_rate_bpm)} BPM |
-                      MAP {Math.round(r.map_mmHg)} | Laju {r.deflation_rate_mmHg_s.toFixed(1)}{' '}
-                      mmHg/s | Status: {r.status}
+                      [{timeStr}] ================ HASIL AKHIR ================
                     </div>
-                    <div className="mt-0.5 break-all text-[10px] opacity-80">{entry.rawText}</div>
+                    <div>
+                      Tekanan Darah : {Math.round(r.systolic_mmHg)}/{Math.round(r.diastolic_mmHg)} mmHg
+                    </div>
+                    <div>Detak Jantung : {Math.round(r.heart_rate_bpm)} BPM</div>
+                    <div>MAP           : {Math.round(r.map_mmHg)} mmHg</div>
+                    <div>Laju Turun    : {r.deflation_rate_mmHg_s.toFixed(1)} mmHg/detik</div>
+                    <div>Otot Tegang   : {r.muscle_contraction ? 'YA' : 'Tidak'}</div>
+                    <div>
+                      Turun Cepat   : {r.fast_deflation ? 'YA (Terlalu Cepat)' : 'Tidak (Aman)'}
+                    </div>
+                    <div className="font-bold">Status Akhir  : {r.status}</div>
+                    <div>=============================================</div>
+                    <div className="mt-1 text-[10.5px] text-[#7AD6FF]">
+                      [SELESAI] Pengetesan berhenti otomatis &amp; CSV tersimpan. Klik tombol &quot;Test&quot; untuk mulai lagi.
+                    </div>
                   </div>
                 );
               }
 
+              const mmHg = entry.mmHg ?? 0;
+              const isLimit = mmHg >= 180;
               return (
                 <div
                   key={entry.id}
                   className="border-b border-white/5 pb-0.5 text-[#C6DBF0] last:border-b-0"
                 >
                   <span className="text-[#6F8AA8]">[{timeStr}]</span>{' '}
-                  <span className="font-semibold text-[#5EEAD4]">RAW</span> | mmHg:{' '}
-                  <span className="font-semibold text-white">
-                    {entry.mmHg !== undefined ? entry.mmHg.toFixed(1) : '--'}
+                  <span className="text-[#93C5FD]">Tekanan:</span>{' '}
+                  <span className={`font-semibold ${isLimit ? 'text-[#FDA4AF]' : 'text-white'}`}>
+                    {mmHg.toFixed(1)} mmHg
                   </span>{' '}
-                  | osc:{' '}
-                  <span className="text-[#93C5FD]">
-                    {entry.osc !== undefined ? entry.osc.toFixed(2) : '--'}
-                  </span>{' '}
-                  | otot: {entry.muscleContraction ? 'YA' : 'Tidak'} | cepat:{' '}
-                  {entry.fastDeflation ? 'YA' : 'Tidak'}{' '}
-                  <span className="text-[#7892AE]">| {entry.rawText}</span>
+                  <span className="text-[#6F8AA8]">|</span>{' '}
+                  <span className="text-[#93C5FD]">Nadi (osc):</span>{' '}
+                  <span className="text-[#5EEAD4]">
+                    {entry.osc !== undefined ? entry.osc.toFixed(2) : '0.00'}
+                  </span>
+                  {isLimit && (
+                    <span className="ml-2 font-semibold text-[#FDA4AF]">
+                      [STOP POMPA &gt;= 180 mmHg]
+                    </span>
+                  )}
+                  {entry.muscleContraction && (
+                    <span className="ml-2 font-semibold text-[#FCD34D]">
+                      [PERINGATAN: Otot Tegang]
+                    </span>
+                  )}
+                  {entry.fastDeflation && (
+                    <span className="ml-2 font-semibold text-[#FCD34D]">
+                      [PERINGATAN: TURUN TERLALU CEPAT]
+                    </span>
+                  )}
+                  <span className="ml-2 text-[10px] text-[#607D9B]">{entry.rawText}</span>
                 </div>
               );
             })
