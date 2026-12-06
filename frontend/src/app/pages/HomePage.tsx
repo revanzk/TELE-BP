@@ -86,7 +86,7 @@ export function HomePage({ onNavigate, onStartQuickCheckup }: HomePageProps) {
       title: 'Diagnostik & MQTT',
       badge: isBrokerReady ? 'Terhubung' : 'Siaga',
       description:
-        'Atur broker HiveMQ WSS, uji simulator 4 Hz, sesuaikan faktor kalibrasi SKALA_MMHG (23800), dan inspeksi payload JSON mentah.',
+        'Atur broker EMQX WSS, uji simulator 4 Hz, sesuaikan faktor kalibrasi SKALA_MMHG (23800), dan inspeksi payload JSON mentah.',
       cta: 'Buka Diagnostik',
       icon: Terminal,
       accentBg: 'bg-[#FFF0E2]',
@@ -99,7 +99,7 @@ export function HomePage({ onNavigate, onStartQuickCheckup }: HomePageProps) {
     {
       num: '01',
       title: 'Pasang Manset & Konek',
-      desc: 'Duduk tegak, kaki menapak, pasang manset 2–3 cm di atas siku sejajar jantung. Koneksi MQTT HiveMQ tersambung otomatis.',
+      desc: 'Duduk tegak, kaki menapak, pasang manset 2–3 cm di atas siku sejajar jantung. Koneksi MQTT EMQX tersambung otomatis.',
     },
     {
       num: '02',
@@ -134,7 +134,7 @@ export function HomePage({ onNavigate, onStartQuickCheckup }: HomePageProps) {
                 <span>
                   {isBrokerReady
                     ? `MQTT Aktif · ${device.deviceId}`
-                    : 'Menghubungkan ke Broker HiveMQ...'}
+                    : 'Menghubungkan ke Broker EMQX...'}
                 </span>
               </div>
 

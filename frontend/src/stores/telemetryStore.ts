@@ -61,7 +61,7 @@ function persistSavedCsvExports(items: SavedCsvExport[]): void {
   }
 }
 
-const defaultBrokerUrl = 'wss://broker.hivemq.com:8884/mqtt';
+const defaultBrokerUrl = 'wss://broker.emqx.io:8084/mqtt';
 
 const mqttClient = new TeleBpMqttClient();
 
@@ -91,6 +91,7 @@ interface TelemetryStoreState {
   csvExports: SavedCsvExport[];
   autoDownloadCsv: boolean;
   checkupStatus: 'idle' | 'running' | 'completed' | 'stopped';
+  pausedPacketCount: number;
   mqttStatusDetail: string;
   simulationActive: boolean;
   simManualMode: boolean;
@@ -165,6 +166,14 @@ function clearFallbackTimer(): void {
     clearTimeout(fallbackResultTimer);
     fallbackResultTimer = null;
   }
+}
+
+function clearPendingRaf(): void {
+  pendingReadings = [];
+  if (rafHandle !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(rafHandle);
+  }
+  rafHandle = null;
 }
 
 function classifyAhaStatus(
@@ -438,6 +447,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     csvExports: loadSavedCsvExports(),
     autoDownloadCsv: true,
     checkupStatus: 'idle',
+    pausedPacketCount: 0,
     mqttStatusDetail: 'Belum terhubung ke broker',
     simulationActive: false,
     simManualMode: false,
@@ -448,9 +458,11 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
       const current = get().device;
       const rawBroker = brokerUrl?.trim() || current.brokerUrl;
       const targetBroker =
-        rawBroker === 'ws://broker.hivemq.com:8000/mqtt'
-          ? 'wss://broker.hivemq.com:8884/mqtt'
-          : rawBroker;
+        rawBroker === 'ws://broker.emqx.io:8083/mqtt'
+          ? 'wss://broker.emqx.io:8084/mqtt'
+          : rawBroker === 'ws://broker.hivemq.com:8000/mqtt'
+            ? 'wss://broker.hivemq.com:8884/mqtt'
+            : rawBroker;
       const targetDevice = deviceId?.trim() || current.deviceId;
 
       if (get().simulationActive) {
@@ -536,13 +548,14 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         simTimer = null;
       }
       manualPumpTarget = null;
-      pendingReadings = [];
+      clearPendingRaf();
 
       const { device } = get();
       set({
         simulationActive: false,
         simManualMode: false,
         checkupStatus: 'running',
+        pausedPacketCount: 0,
         activeRunSamples: [],
         rollingPoints: [],
         latestFinalResult: null,
@@ -574,21 +587,24 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         simTimer = null;
       }
       manualPumpTarget = null;
-      pendingReadings = [];
+      clearPendingRaf();
 
       set((s) => ({
         simulationActive: false,
         simManualMode: false,
         checkupStatus: 'stopped',
-        messageRateHz: wasSim ? 0 : s.messageRateHz,
-        device: wasSim
-          ? {
-              ...s.device,
-              connectionStatus: 'disconnected',
-              deviceOnline: false,
-            }
-          : s.device,
-        visualState: wasSim ? 'offline' : s.visualState,
+        pausedPacketCount: 0,
+        messageRateHz: 0,
+        device: {
+          ...s.device,
+          connectionStatus: wasSim ? 'disconnected' : s.device.connectionStatus,
+          deviceOnline: false,
+        },
+        visualState: wasSim
+          ? 'offline'
+          : s.device.connectionStatus === 'connected'
+            ? 'standby'
+            : 'offline',
       }));
 
       pushLog(makeLog('info', 'device', 'Pengecekan dihentikan oleh pengguna.'));
@@ -597,6 +613,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     ingestRawPayload: (rawText: string) => {
       const currentStatus = get().checkupStatus;
       if (currentStatus === 'completed' || currentStatus === 'stopped') {
+        set((s) => ({ pausedPacketCount: s.pausedPacketCount + 1 }));
         return;
       }
       const { lastSeq } = get();
@@ -654,14 +671,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         activeRunSamples: [...s.activeRunSamples, streamEntry],
       }));
 
-      // Fallback oscillometric computation if ESP32 finished deflation (<= 45 mmHg)
-      // after inflating >= 145 mmHg, in case final_result MQTT packet is dropped or buffered out.
-      if (
-        !get().simulationActive &&
-        runPeakPressure >= 145 &&
-        reading.tekanan <= 45.0 &&
-        fallbackResultTimer === null
-      ) {
+      // Debounced 2.5s silence fallback if ESP32 exited DEFLATION (<= 45 mmHg -> STANDBY)
+      // after inflating >= 145 mmHg (last raw_pressure packet is typically ~45.1..52 mmHg).
+      if (!get().simulationActive && runPeakPressure >= 145 && reading.tekanan <= 52.0) {
+        clearFallbackTimer();
         fallbackResultTimer = setTimeout(() => {
           fallbackResultTimer = null;
           const st = get();
@@ -673,6 +686,8 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
             st.ingestFinalResultRaw(computedJson);
           }
         }, 2500);
+      } else if (reading.tekanan > 52.0) {
+        clearFallbackTimer();
       }
 
       pendingReadings.push(reading);
@@ -688,6 +703,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     ingestFinalResultRaw: (rawText: string) => {
       const currentStatus = get().checkupStatus;
       if (currentStatus === 'completed' || currentStatus === 'stopped') {
+        set((s) => ({ pausedPacketCount: s.pausedPacketCount + 1 }));
         return;
       }
       clearFallbackTimer();
@@ -750,14 +766,32 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         simTimer = null;
       }
       manualPumpTarget = null;
-      pendingReadings = [];
+      clearPendingRaf();
+
+      const standbyReading: TelemetryReading = {
+        device_id: r.device_id ?? get().device.deviceId,
+        tekanan: 0,
+        selisih_raw: 0,
+        batas_tercapai: false,
+        osilasi: 0,
+        artefak_otot: false,
+        fast_deflation: false,
+        sensor_error: false,
+        zona: 'standby',
+        led_h1: true,
+        led_h2: false,
+        led_m: false,
+        receivedAt: r.receivedAt,
+      };
 
       set((s) => ({
         latestFinalResult: r,
+        latestReading: standbyReading,
         checkupStatus: 'completed',
+        pausedPacketCount: 0,
         simulationActive: false,
         simManualMode: false,
-        messageRateHz: wasSim ? 0 : s.messageRateHz,
+        messageRateHz: 0,
         rawStreamEntries: [...s.rawStreamEntries, finalEntry].slice(-MAX_RAW_STREAM_ENTRIES),
         activeRunSamples: [],
         csvExports: updatedExports,
@@ -765,10 +799,14 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           ...s.device,
           deviceId: r.device_id ?? s.device.deviceId,
           connectionStatus: wasSim ? 'disconnected' : s.device.connectionStatus,
-          deviceOnline: wasSim ? false : true,
+          deviceOnline: false,
           lastSeenAt: r.receivedAt,
         },
-        visualState: wasSim ? 'offline' : s.visualState,
+        visualState: wasSim
+          ? 'offline'
+          : s.device.connectionStatus === 'connected'
+            ? 'standby'
+            : 'offline',
         logs: [
           makeLog(
             'info',
@@ -817,6 +855,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         simulationActive: true,
         simManualMode: false,
         checkupStatus: 'running',
+        pausedPacketCount: 0,
         activeRunSamples: [],
         rollingPoints: [],
         latestFinalResult: null,
@@ -825,14 +864,14 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
           connectionStatus: 'connected',
           deviceOnline: true,
           lwtStatus: 'online',
-          firmwareVersion: 'ESP32-HiveMQ-Sim',
+          firmwareVersion: 'ESP32-EMQX-Sim',
         },
       }));
       pushLog(
         makeLog(
           'info',
           'device',
-          'Mode Simulasi 4 Hz diaktifkan (format HiveMQ raw_pressure & final_result)',
+          'Mode Simulasi 4 Hz diaktifkan (format EMQX raw_pressure & final_result)',
         ),
       );
 

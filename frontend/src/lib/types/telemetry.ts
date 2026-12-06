@@ -94,14 +94,14 @@ export interface TelemetryReading extends RawTelemetryPayload {
  */
 export const FinalResultPayloadSchema = z.object({
   device_id: z.string().min(1).optional(),
-  systolic_mmHg: z.number().finite(),
-  diastolic_mmHg: z.number().finite(),
-  heart_rate_bpm: z.number().finite(),
-  map_mmHg: z.number().finite(),
-  muscle_contraction: z.boolean(),
-  fast_deflation: z.boolean(),
-  deflation_rate_mmHg_s: z.number().finite(),
-  status: z.string().min(1),
+  systolic_mmHg: z.coerce.number().finite(),
+  diastolic_mmHg: z.coerce.number().finite(),
+  heart_rate_bpm: z.coerce.number().finite(),
+  map_mmHg: z.coerce.number().finite().optional().default(0),
+  muscle_contraction: z.boolean().optional().default(false),
+  fast_deflation: z.boolean().optional().default(false),
+  deflation_rate_mmHg_s: z.coerce.number().finite().optional().default(0),
+  status: z.string().min(1).optional().default('NORMAL'),
 });
 
 export type FinalResultPayload = z.infer<typeof FinalResultPayloadSchema>;

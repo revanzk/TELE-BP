@@ -31,7 +31,7 @@ export default function App() {
 
   useEffect(() => {
     void loadHistory();
-    // Auto-connect ke broker HiveMQ WSS saat web dibuka agar ESP32 langsung terbaca
+    // Auto-connect ke broker EMQX WSS saat web dibuka agar ESP32 langsung terbaca
     connectMqtt();
   }, [loadHistory, connectMqtt]);
 

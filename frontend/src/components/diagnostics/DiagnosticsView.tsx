@@ -64,7 +64,30 @@ export function DiagnosticsView() {
             Status: {mqttStatusDetail}
           </p>
 
-          <div className="mt-3.5 grid gap-3 sm:grid-cols-2">
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {[
+              { label: 'EMQX (broker.emqx.io)', url: 'wss://broker.emqx.io:8084/mqtt' },
+              { label: 'HiveMQ (broker.hivemq.com)', url: 'wss://broker.hivemq.com:8884/mqtt' },
+            ].map((preset) => (
+              <button
+                key={preset.url}
+                type="button"
+                onClick={() => {
+                  setBrokerInput(preset.url);
+                  connectMqtt(preset.url, deviceIdInput);
+                }}
+                className={`rounded-full border px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
+                  brokerInput === preset.url
+                    ? 'border-[#1F82EB] bg-[#EAF3FD] text-[#146FD1]'
+                    : 'border-[#D3E2F2] bg-white text-[#566B82] hover:bg-[#F2F7FC]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
             <label className="block text-xs">
               <span className="font-medium text-[#566B82]">URL Broker (ws / wss)</span>
               <input

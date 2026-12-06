@@ -1,0 +1,2 @@
+record_type,timestamp_iso,elapsed_s,device_id,mmHg,osc,muscle_contraction,fast_deflation,systolic_mmHg,diastolic_mmHg,heart_rate_bpm,map_mmHg,deflation_rate_mmHg_s,status
+FINAL_RESULT,2026-12-06T05:37:11.311Z,0.000,ESP32_TELEBP_01,,,true,false,85,55,74,88,2.1,INVALID_ARTIFACT

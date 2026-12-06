@@ -22,6 +22,8 @@ export function RawSerialConsole() {
     csvExports,
     autoDownloadCsv,
     checkupStatus,
+    pausedPacketCount,
+    startCheckup,
     clearRawStream,
     setAutoDownloadCsv,
     deleteCsvExport,
@@ -105,6 +107,23 @@ export function RawSerialConsole() {
           ref={scrollBoxRef}
           className="h-64 space-y-1 overflow-y-auto px-4 py-3 font-mono-tabular text-[11px] leading-relaxed"
         >
+          {pausedPacketCount > 0 &&
+            (checkupStatus === 'completed' || checkupStatus === 'stopped') && (
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3 py-1.5 text-[10.5px] text-[#FDE68A]">
+                <span>
+                  ESP32 mengirim data baru ({pausedPacketCount} paket di-pause) — klik tombol{' '}
+                  <strong>&quot;Test&quot;</strong> untuk mulai pengukuran baru.
+                </span>
+                <button
+                  type="button"
+                  onClick={startCheckup}
+                  className="rounded-full bg-[#1F82EB] px-2.5 py-0.5 font-sans text-[10px] font-semibold text-white hover:bg-[#146FD1]"
+                >
+                  Test Sekarang
+                </button>
+              </div>
+            )}
+
           {rawStreamEntries.length === 0 ? (
             <div className="space-y-1 text-[#6F8AA8]">
               <p>[SIAP] Klik tombol &quot;Test&quot; di atas untuk memulai pengetesan ESP32.</p>

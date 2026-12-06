@@ -9,7 +9,7 @@ const char* WIFI_SSID     = "1";
 const char* WIFI_PASSWORD = "17126115";
 const bool  MODE_OFFLINE  = false; // Set true jika hanya ingin tes sensor offline tanpa Wi-Fi/MQTT
 
-const char* MQTT_BROKER   = "broker.hivemq.com";
+const char* MQTT_BROKER   = "broker.emqx.io";
 const int   MQTT_PORT     = 1883;
 const char* DEVICE_ID     = "ESP32_TELEBP_01";
 
