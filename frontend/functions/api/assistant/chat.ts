@@ -128,9 +128,13 @@ export const onRequestPost = async (context: {
     );
   }
 
-  const apiKey = context.env.AI_API_KEY;
-  const baseUrl = (context.env.AI_BASE_URL || 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
-  const model = context.env.AI_MODEL || 'deepseek-v4.1-flash:free';
+  const apiKey = (context.env.AI_API_KEY ?? '').trim();
+  const baseUrl = (context.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
+  const model = context.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free';
+
+  let fallbackReason = !apiKey
+    ? 'AI_API_KEY belum terpasang di Cloudflare Pages (Settings → Variables and Secrets → lalu Retry deployment).'
+    : '';
 
   if (apiKey) {
     try {
@@ -171,14 +175,22 @@ export const onRequestPost = async (context: {
             replyText,
           );
         }
+        fallbackReason = 'Respons AI kosong.';
+      } else {
+        fallbackReason = `TokenHarbor merespons HTTP ${resp.status}.`;
       }
     } catch {
-      // Fallback safely below
+      fallbackReason = 'Gagal menghubungi endpoint AI.';
     }
   }
 
+  const baseFallback = buildFallbackText(body);
+  const fullFallback = fallbackReason
+    ? `${baseFallback}\n\n[Info sistem: ${fallbackReason}]`
+    : baseFallback;
+
   return buildSseResponse(
-    { safetyFlag: 'none', mode: 'local-safe-fallback' },
-    buildFallbackText(body),
+    { safetyFlag: 'none', mode: 'local-safe-fallback', reason: fallbackReason },
+    fullFallback,
   );
 };

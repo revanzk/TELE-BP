@@ -71,9 +71,9 @@ assistantRoutes.post('/chat', async (c) => {
     });
     const userPrompt = `Konteks pengukuran & sesi (JSON):\n${contextSummary}\n\nPertanyaan pengguna:\n${reqData.message}`;
 
-    const aiApiKey = process.env.AI_API_KEY;
-    const aiBaseUrl = (process.env.AI_BASE_URL ?? 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
-    const aiModel = process.env.AI_MODEL ?? 'deepseek-v4.1-flash:free';
+    const aiApiKey = (process.env.AI_API_KEY ?? '').trim();
+    const aiBaseUrl = (process.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
+    const aiModel = process.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free';
 
     // Primary: OpenAI-compatible TokenHarbor / DeepSeek endpoint
     if (aiApiKey) {
