@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, User } from 'lucide-react';
 import { useSessionStore } from '@/stores/sessionStore';
-import type { AssistantMessage, AssistantSafetyFlag, MeasurementSession } from '@/lib/types/telemetry';
+import { useTelemetryStore } from '@/stores/telemetryStore';
+import type {
+  AssistantMessage,
+  AssistantSafetyFlag,
+  FinalMeasurementResult,
+  MeasurementSession,
+} from '@/lib/types/telemetry';
 
 const RED_FLAG_CLIENT_RE =
   /(nyeri\s+(di\s+)?dada|sakit\s+(di\s+)?dada|dada\s+(saya\s+|kiri\s+|kanan\s+)?(terasa\s+)?(nyeri|sakit|sesak|tertekan|berat)|sesak\s+napas|lemah\s+(satu\s+sisi|sebelah)|pingsan|sakit\s+kepala\s+(hebat|mendadak))/i;
@@ -9,6 +15,7 @@ const RED_FLAG_CLIENT_RE =
 function buildClientSafeFallback(
   message: string,
   session: MeasurementSession | null,
+  latestMeasurement: FinalMeasurementResult | null,
 ): { text: string; flag: AssistantSafetyFlag } {
   if (RED_FLAG_CLIENT_RE.test(message)) {
     return {
@@ -26,10 +33,16 @@ function buildClientSafeFallback(
       text: 'Kualitas sinyal sesi terakhir tercatat terganggu atau tidak valid. Demi keselamatan, saya tidak menafsirkan angkanya — silakan ulangi pengukuran dengan manset terpasang benar dan koneksi stabil.',
     };
   }
+  if (latestMeasurement) {
+    return {
+      flag: 'none',
+      text: `Hasil ESP32 terakhir mencatat tekanan darah ${Math.round(latestMeasurement.systolic_mmHg)}/${Math.round(latestMeasurement.diastolic_mmHg)} mmHg, detak jantung ${Math.round(latestMeasurement.heart_rate_bpm)} BPM (MAP ${Math.round(latestMeasurement.map_mmHg)} mmHg, status ${latestMeasurement.status}). Catatan: server AI sedang offline, dan angka ini bersifat edukatif bukan diagnosis medis.`,
+    };
+  }
   if (!session) {
     return {
       flag: 'none',
-      text: 'Belum ada sesi pengukuran yang tersimpan. Rekam satu sesi di tab Sesi Ukur terlebih dahulu agar saya bisa membantu menjelaskan ringkasan kurva manset Anda. Ingat: Tele-BP adalah prototipe edukasi yang belum terkalibrasi medis.',
+      text: 'Belum ada sesi pengukuran yang tersimpan. Rekam satu sesi di Beranda atau tab Sesi Ukur terlebih dahulu agar saya bisa membantu menjelaskan hasilnya. Ingat: Tele-BP adalah prototipe edukasi.',
     };
   }
   return {
@@ -48,6 +61,7 @@ export function AssistantView({
   onConsumeInitialPrompt,
 }: AssistantViewProps) {
   const { history, lastCompletedSession } = useSessionStore();
+  const { latestFinalResult } = useTelemetryStore();
   const activeContextSession = lastCompletedSession ?? history[0] ?? null;
 
   const [messages, setMessages] = useState<AssistantMessage[]>([
@@ -111,6 +125,18 @@ export function AssistantView({
                 signalQuality: activeContextSession.signalQuality,
               }
             : null,
+          latestMeasurement: latestFinalResult
+            ? {
+                systolic_mmHg: latestFinalResult.systolic_mmHg,
+                diastolic_mmHg: latestFinalResult.diastolic_mmHg,
+                heart_rate_bpm: latestFinalResult.heart_rate_bpm,
+                map_mmHg: latestFinalResult.map_mmHg,
+                deflation_rate_mmHg_s: latestFinalResult.deflation_rate_mmHg_s,
+                muscle_contraction: latestFinalResult.muscle_contraction,
+                fast_deflation: latestFinalResult.fast_deflation,
+                status: latestFinalResult.status,
+              }
+            : null,
           recentHistory: history.slice(0, 5).map((h) => ({
             startedAt: h.startedAt,
             peakPressure: h.peakPressure,
@@ -158,7 +184,7 @@ export function AssistantView({
         }
       }
     } catch {
-      const safe = buildClientSafeFallback(query, activeContextSession);
+      const safe = buildClientSafeFallback(query, activeContextSession, latestFinalResult);
       setMessages((prev) =>
         prev.map((m) =>
           m.id === assistantId ? { ...m, content: safe.text, safetyFlag: safe.flag } : m,
@@ -183,7 +209,34 @@ export function AssistantView({
       <aside className="space-y-4 lg:col-span-4">
         <section className="glass-card rounded-[24px] p-5">
           <h2 className="text-sm font-bold text-[#111E2E]">Konteks Sesi Aktif</h2>
-          {activeContextSession ? (
+          {latestFinalResult ? (
+            <dl className="mt-3 space-y-2.5 text-xs">
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Tekanan Darah</dt>
+                <dd className="font-mono-tabular font-bold text-[#186EC8]">
+                  {Math.round(latestFinalResult.systolic_mmHg)}/
+                  {Math.round(latestFinalResult.diastolic_mmHg)} mmHg
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Detak Jantung / MAP</dt>
+                <dd className="font-mono-tabular font-semibold text-[#111E2E]">
+                  {Math.round(latestFinalResult.heart_rate_bpm)} BPM · MAP{' '}
+                  {Math.round(latestFinalResult.map_mmHg)}
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Laju Deflasi</dt>
+                <dd className="font-mono-tabular font-semibold text-[#111E2E]">
+                  {latestFinalResult.deflation_rate_mmHg_s.toFixed(1)} mmHg/s
+                </dd>
+              </div>
+              <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
+                <dt className="text-[#60768D]">Status AHA</dt>
+                <dd className="font-bold text-[#0E8A5F]">{latestFinalResult.status}</dd>
+              </div>
+            </dl>
+          ) : activeContextSession ? (
             <dl className="mt-3 space-y-2.5 text-xs">
               <div className="flex justify-between rounded-xl bg-[#EFF5FC] px-3 py-2">
                 <dt className="text-[#60768D]">Waktu</dt>
@@ -245,9 +298,14 @@ export function AssistantView({
 
       {/* Right: Clean Frosted Chat Stream */}
       <section className="glass-card flex h-[540px] flex-col overflow-hidden rounded-[28px] lg:col-span-8">
-        <div className="flex items-center gap-2 border-b border-[#DCE8F4] bg-white/60 px-5 py-3.5">
-          <Sparkles className="h-4 w-4 text-[#1F82EB]" aria-hidden="true" />
-          <h2 className="text-sm font-bold text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
+        <div className="flex items-center justify-between gap-2 border-b border-[#DCE8F4] bg-white/60 px-5 py-3.5">
+          <div className="flex items-center gap-2">
+            <Sparkles className="h-4 w-4 text-[#1F82EB]" aria-hidden="true" />
+            <h2 className="text-sm font-bold text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
+          </div>
+          <span className="rounded-full bg-[#EAF3FD] px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">
+            DeepSeek V4.1 Flash
+          </span>
         </div>
 
         <div className="flex-1 space-y-3.5 overflow-y-auto p-5">

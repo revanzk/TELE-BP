@@ -12,9 +12,24 @@ export const SessionContextSchema = z
   .nullable()
   .optional();
 
+export const LatestMeasurementSchema = z
+  .object({
+    systolic_mmHg: z.number().finite(),
+    diastolic_mmHg: z.number().finite(),
+    heart_rate_bpm: z.number().finite(),
+    map_mmHg: z.number().finite(),
+    deflation_rate_mmHg_s: z.number().finite().optional(),
+    muscle_contraction: z.boolean().optional(),
+    fast_deflation: z.boolean().optional(),
+    status: z.string().min(1),
+  })
+  .nullable()
+  .optional();
+
 export const AssistantChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(1500),
   sessionContext: SessionContextSchema,
+  latestMeasurement: LatestMeasurementSchema,
   recentHistory: z
     .array(
       z.object({
@@ -103,10 +118,15 @@ Aturan keselamatan WAJIB (tidak boleh dilanggar):
 
 export function buildLocalSafeFallbackReply(req: AssistantChatRequest): string {
   const ctx = req.sessionContext;
+  const meas = req.latestMeasurement;
   const calibrationNote =
     !ctx || !ctx.isCalibrated
       ? 'Catatan penting: Tele-BP adalah prototipe edukasi dan angka saat ini belum terkalibrasi klinis terhadap manometer medis.'
       : 'Catatan penting: Tele-BP tetap merupakan prototipe edukasi/penelitian dan bukan alat diagnosis medis tersertifikasi.';
+
+  if (meas) {
+    return `Hasil pengukuran ESP32 terakhir mencatat tekanan darah ${Math.round(meas.systolic_mmHg)}/${Math.round(meas.diastolic_mmHg)} mmHg dengan detak jantung ${Math.round(meas.heart_rate_bpm)} BPM (MAP ${Math.round(meas.map_mmHg)} mmHg, status ${meas.status}). ${calibrationNote} Untuk interpretasi klinis atau keputusan medis, silakan konsultasikan dengan dokter atau tenaga kesehatan.`;
+  }
 
   if (!ctx) {
     return `Belum ada ringkasan sesi pengukuran yang dipilih. Anda dapat memulai sesi di tab Sesi Ukur untuk merekam kurva inflasi dan penurunan tekanan manset. ${calibrationNote} Untuk evaluasi tekanan darah yang akurat, gunakan tensimeter terkalibrasi atau konsultasikan dengan tenaga kesehatan.`;
