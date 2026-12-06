@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppShell, type NavTab } from '@/app/AppShell';
+import { HomePage } from '@/app/pages/HomePage';
 import { LiveDashboardPage } from '@/app/pages/LiveDashboardPage';
-import { SessionView } from '@/components/session/SessionView';
 import { HistoryView } from '@/components/history/HistoryView';
 import { AssistantView } from '@/components/assistant/AssistantView';
 import { DiagnosticsView } from '@/components/diagnostics/DiagnosticsView';
@@ -11,8 +11,23 @@ import { useSessionStore } from '@/stores/sessionStore';
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('live');
   const [queuedPrompt, setQueuedPrompt] = useState<string | null>(null);
-  const { device, latestReading, simulationActive, connectMqtt } = useTelemetryStore();
-  const { activeSession, loadHistory, recordSample, markOfflineDropout } = useSessionStore();
+  const {
+    device,
+    latestReading,
+    latestFinalResult,
+    checkupStatus,
+    simulationActive,
+    connectMqtt,
+  } = useTelemetryStore();
+  const {
+    activeSession,
+    loadHistory,
+    startSession,
+    recordSample,
+    finishSession,
+    markOfflineDropout,
+  } = useSessionStore();
+  const savedResultStampRef = useRef<number | null>(null);
 
   useEffect(() => {
     void loadHistory();
@@ -20,7 +35,27 @@ export default function App() {
     connectMqtt();
   }, [loadHistory, connectMqtt]);
 
-  // Pipe live 4 Hz telemetry into active session recorder
+  // Auto-create / finalize measurement session in Riwayat whenever a Test run starts & completes
+  useEffect(() => {
+    if (checkupStatus === 'running' && !activeSession) {
+      startSession(device.deviceId, device.isCalibrated);
+    }
+  }, [checkupStatus, activeSession, device.deviceId, device.isCalibrated, startSession]);
+
+  useEffect(() => {
+    if (
+      checkupStatus === 'completed' &&
+      activeSession &&
+      latestFinalResult &&
+      savedResultStampRef.current !== latestFinalResult.receivedAt
+    ) {
+      savedResultStampRef.current = latestFinalResult.receivedAt;
+      const summary = `${Math.round(latestFinalResult.systolic_mmHg)}/${Math.round(latestFinalResult.diastolic_mmHg)} mmHg · HR ${Math.round(latestFinalResult.heart_rate_bpm)} BPM · MAP ${Math.round(latestFinalResult.map_mmHg)} · ${latestFinalResult.status}`;
+      void finishSession(summary);
+    }
+  }, [checkupStatus, activeSession, latestFinalResult, finishSession]);
+
+  // Pipe live telemetry into active session recorder
   useEffect(() => {
     if (!activeSession || !latestReading) return;
     recordSample(
@@ -33,10 +68,16 @@ export default function App() {
   // Mark session degraded if device drops offline mid-session
   useEffect(() => {
     if (!activeSession) return;
-    if (!device.deviceOnline && !simulationActive) {
+    if (!device.deviceOnline && !simulationActive && device.connectionStatus !== 'connected') {
       markOfflineDropout();
     }
-  }, [activeSession !== null, device.deviceOnline, simulationActive, markOfflineDropout]);
+  }, [
+    activeSession !== null,
+    device.deviceOnline,
+    device.connectionStatus,
+    simulationActive,
+    markOfflineDropout,
+  ]);
 
   const handleAskAssistantFromHome = (prompt: string) => {
     setQueuedPrompt(prompt);
@@ -53,13 +94,16 @@ export default function App() {
       simulationActive={simulationActive}
     >
       {activeTab === 'live' && (
-        <LiveDashboardPage
-          onStartSessionTab={() => setActiveTab('session')}
-          onAskAssistant={handleAskAssistantFromHome}
+        <HomePage
+          onNavigate={setActiveTab}
+          onStartQuickCheckup={() => setActiveTab('session')}
         />
       )}
       {activeTab === 'session' && (
-        <SessionView onOpenAssistant={() => setActiveTab('assistant')} />
+        <LiveDashboardPage
+          onOpenHistoryTab={() => setActiveTab('history')}
+          onAskAssistant={handleAskAssistantFromHome}
+        />
       )}
       {activeTab === 'history' && <HistoryView />}
       {activeTab === 'assistant' && (

@@ -4,6 +4,7 @@ import {
   Bot,
   HeartPulse,
   History,
+  Home,
   Radio,
   RefreshCw,
   ShieldAlert,
@@ -26,7 +27,7 @@ interface AppShellProps {
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof Activity }> = [
-  { id: 'live', label: 'Beranda', icon: Activity },
+  { id: 'live', label: 'Beranda', icon: Home },
   { id: 'session', label: 'Sesi Ukur', icon: Radio },
   { id: 'history', label: 'Riwayat', icon: History },
   { id: 'assistant', label: 'Asisten AI', icon: Bot },
@@ -49,7 +50,7 @@ export function AppShell({
       : connectionStatus === 'connected'
         ? deviceOnline
           ? 'Alat Online'
-          : 'Alat Offline'
+          : 'MQTT Siaga'
         : connectionStatus === 'connecting'
           ? 'Menghubungkan...'
           : 'Terputus';
@@ -58,9 +59,11 @@ export function AppShell({
     ? 'bg-[#E3F2FF] text-[#146FD1] border-[#BBDDFB]'
     : connectionStatus === 'connected' && deviceOnline
       ? 'bg-[#DFF6EC] text-[#0C885E] border-[#B6E8D4]'
-      : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
-        ? 'bg-[#FEF3DD] text-[#B36B00] border-[#F8DCA4]'
-        : 'bg-white/80 text-[#5C728A] border-[#D8E5F2]';
+      : connectionStatus === 'connected'
+        ? 'bg-[#E8F3FF] text-[#146FD1] border-[#C5E0FC]'
+        : connectionStatus === 'reconnecting' || connectionStatus === 'connecting'
+          ? 'bg-[#FEF3DD] text-[#B36B00] border-[#F8DCA4]'
+          : 'bg-white/80 text-[#5C728A] border-[#D8E5F2]';
 
   return (
     <div className="min-h-screen px-2 py-2 sm:px-4 sm:py-3 lg:px-5 lg:py-3.5">
@@ -116,7 +119,7 @@ export function AppShell({
             >
               {connectionStatus === 'reconnecting' ? (
                 <RefreshCw className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : deviceOnline || simulationActive ? (
+              ) : deviceOnline || simulationActive || connectionStatus === 'connected' ? (
                 <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
               ) : (
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />

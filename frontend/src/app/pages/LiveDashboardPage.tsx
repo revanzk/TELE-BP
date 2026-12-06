@@ -4,10 +4,10 @@ import {
   Droplets,
   Gauge,
   Heart,
+  History,
   Play,
   PlugZap,
   Plus,
-  Radio,
   Send,
   Sparkles,
   Square,
@@ -26,7 +26,7 @@ import { useTelemetryStore } from '@/stores/telemetryStore';
 import { useSessionStore } from '@/stores/sessionStore';
 
 interface LiveDashboardPageProps {
-  onStartSessionTab: () => void;
+  onOpenHistoryTab: () => void;
   onAskAssistant: (prompt: string) => void;
 }
 
@@ -86,7 +86,7 @@ function formatAhaStatus(status: string): { label: string; className: string } {
 }
 
 export function LiveDashboardPage({
-  onStartSessionTab,
+  onOpenHistoryTab,
   onAskAssistant,
 }: LiveDashboardPageProps) {
   const {
@@ -163,7 +163,7 @@ export function LiveDashboardPage({
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div>
           <h2 className="text-xl font-bold tracking-tight text-[#111E2E] sm:text-[22px]">
-            Tele-BP Checkup Dashboard
+            Sesi Ukur · Tele-BP Monitor
           </h2>
           <p className="text-xs text-[#60768D]">
             Monitor tekanan manset realtime &amp; hologram 3D interaktif ·{' '}
@@ -266,11 +266,11 @@ export function LiveDashboardPage({
 
           <button
             type="button"
-            onClick={onStartSessionTab}
+            onClick={onOpenHistoryTab}
             className="inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/85 px-3.5 py-1.5 text-xs font-semibold text-[#186EC8] shadow-[0_4px_14px_rgba(24,78,136,0.08)] transition-all hover:bg-white"
           >
-            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Sesi Ukur</span>
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Riwayat</span>
           </button>
         </div>
       </div>
@@ -290,7 +290,7 @@ export function LiveDashboardPage({
                 visualState={visualState}
                 messageRateHz={messageRateHz}
                 deviceOnline={isOnline}
-                onOpenSession={onStartSessionTab}
+                onOpenSession={onOpenHistoryTab}
               />
             </div>
 
