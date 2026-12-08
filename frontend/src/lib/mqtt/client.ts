@@ -38,8 +38,12 @@ export class TeleBpMqttClient {
     client.on('connect', () => {
       this.reconnectAttempt = 0;
       client.subscribe(
-        [TOPIC_RAW_PRESSURE, TOPIC_FINAL_RESULT, legacyTekananTopic, legacyStatusTopic],
-        { qos: 0 },
+        {
+          [TOPIC_RAW_PRESSURE]: { qos: 0 },
+          [TOPIC_FINAL_RESULT]: { qos: 1 },
+          [legacyTekananTopic]: { qos: 0 },
+          [legacyStatusTopic]: { qos: 0 },
+        },
         (err) => {
           if (err) {
             callbacks.onStatusChange('error', `Gagal subscribe topik: ${err.message}`);

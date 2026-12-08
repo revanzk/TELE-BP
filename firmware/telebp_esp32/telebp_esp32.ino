@@ -223,16 +223,25 @@ void kirimHasilAkhir(int sys, int dia, int bpm, int mapVal, bool ototTegang, boo
   Serial.print("Status Akhir  : "); Serial.println(statusMedis);
   Serial.println("=============================================\n");
 
+  Serial.print("[MQTT] Payload final_result: ");
+  Serial.println(buffer);
+
   if (!MODE_OFFLINE) {
-    if (pastikanMQTTTerhubung()) {
-      bool sent = mqtt.publish(TOPIC_RESULT, buffer);
-      if (sent) {
-        Serial.println("[INFO] Laporan terkirim ke Telegram AI Agent & Dashboard!\n");
-      } else {
-        Serial.println("[WARNING] MQTT publish final_result gagal (cek ukuran buffer/koneksi).\n");
+    bool sent = false;
+    for (int attempt = 1; attempt <= 3 && !sent; attempt++) {
+      if (pastikanMQTTTerhubung()) {
+        mqtt.loop();
+        sent = mqtt.publish(TOPIC_RESULT, buffer, false);
+        mqtt.loop();
       }
+      if (!sent && attempt < 3) {
+        delay(200);
+      }
+    }
+    if (sent) {
+      Serial.println("[INFO] Laporan terkirim ke Telegram AI Agent & Dashboard!\n");
     } else {
-      Serial.println("[WARNING] Wi-Fi/MQTT terputus, laporan gagal dikirim.\n");
+      Serial.println("[WARNING] MQTT publish final_result gagal setelah 3x coba (cek ukuran buffer/koneksi).\n");
     }
   }
 }
@@ -363,7 +372,7 @@ void setup() {
   setupWiFi();
   if (!MODE_OFFLINE) {
     mqtt.setServer(MQTT_BROKER, MQTT_PORT);
-    mqtt.setBufferSize(512); // Wajib >= 512 agar payload final_result selalu terkirim!
+    mqtt.setBufferSize(768); // Wajib >= 768 agar payload final_result selalu terkirim!
     pastikanMQTTTerhubung();
   }
   kalibrasiNol();
@@ -549,7 +558,11 @@ void loop() {
       if (tekananFilter <= 45.0) {
         Serial.println("\n[TAHAP 3: SELESAI] Memproses hasil akhir...");
         prosesHasilOsilometrik();
-        delay(1500);
+        unsigned long flushStart = millis();
+        while (millis() - flushStart < 1500) {
+          if (!MODE_OFFLINE) mqtt.loop();
+          delay(50);
+        }
         resetSiklus();
       }
       break;

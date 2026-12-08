@@ -73,8 +73,10 @@ let simTimer: ReturnType<typeof setInterval> | null = null;
 let simPhase = 0;
 let simSeq = 1;
 let manualPumpTarget: number | null = null;
-let fallbackResultTimer: ReturnType<typeof setTimeout> | null = null;
+let missingResultTimer: ReturnType<typeof setTimeout> | null = null;
 let runPeakPressure = 0;
+let lastFinalResultRaw = '';
+let lastFinalResultAt = 0;
 
 interface TelemetryStoreState {
   device: DeviceState;
@@ -161,10 +163,10 @@ function computeVisualState(
   return 'standby';
 }
 
-function clearFallbackTimer(): void {
-  if (fallbackResultTimer) {
-    clearTimeout(fallbackResultTimer);
-    fallbackResultTimer = null;
+function clearMissingResultTimer(): void {
+  if (missingResultTimer) {
+    clearTimeout(missingResultTimer);
+    missingResultTimer = null;
   }
 }
 
@@ -174,169 +176,6 @@ function clearPendingRaf(): void {
     window.cancelAnimationFrame(rafHandle);
   }
   rafHandle = null;
-}
-
-function classifyAhaStatus(
-  sys: number,
-  dia: number,
-  ototTegang: boolean,
-  terlaluCepat: boolean,
-): string {
-  if (ototTegang) return 'INVALID_ARTIFACT';
-  if (terlaluCepat) return 'INVALID_FAST_DEFLATION';
-  if (sys > 180 || dia > 120) return 'HYPERTENSIVE_CRISIS';
-  if (sys >= 140 || dia >= 90) return 'HYPERTENSION_STAGE_2';
-  if ((sys >= 130 && sys <= 139) || (dia >= 80 && dia <= 89)) return 'HYPERTENSION_STAGE_1';
-  if (sys >= 120 && sys <= 129 && dia < 80) return 'ELEVATED';
-  return 'NORMAL';
-}
-
-function computeFallbackOscilloResult(
-  samples: RawStreamEntry[],
-  deviceId: string,
-): string {
-  const rawSamples = samples.filter((s) => s.topic === 'raw_pressure' && s.mmHg !== undefined);
-  let peakIdx = 0;
-  let peakMmHg = 0;
-  for (let i = 0; i < rawSamples.length; i++) {
-    const p = rawSamples[i].mmHg ?? 0;
-    if (p > peakMmHg) {
-      peakMmHg = p;
-      peakIdx = i;
-    }
-  }
-
-  const deflSamples = rawSamples.slice(peakIdx);
-  const startDeflTs = deflSamples[0]?.timestamp ?? Date.now();
-  const endDeflTs = deflSamples[deflSamples.length - 1]?.timestamp ?? startDeflTs;
-  const durasiDetik = Math.max(0.5, (endDeflTs - startDeflTs) / 1000);
-  const lajuRata = Number(((peakMmHg - 45) / durasiDetik).toFixed(1));
-
-  const artefakCount = deflSamples.filter((s) => s.muscleContraction).length;
-  const ototTegang = artefakCount >= 5;
-  const terlaluCepat = durasiDetik < 22.0 || lajuRata > 5.5;
-
-  // Detect positive oscillometric peaks matching revised ESP32 sketch (osc > 0.22, < -0.05, <= 2.8, 460 ms)
-  const peaks: { p: number; amp: number; t: number }[] = [];
-  let rising = false;
-  let localMaxOsc = 0;
-  let localMaxP = 0;
-  let lastPeakT = 0;
-
-  for (const s of deflSamples) {
-    const p = s.mmHg ?? 0;
-    const osc = s.osc ?? 0;
-    if (s.timestamp - startDeflTs <= 1500 || s.muscleContraction) {
-      rising = false;
-      continue;
-    }
-    if (osc > 0.22) {
-      if (!rising) {
-        rising = true;
-        localMaxOsc = osc;
-        localMaxP = p;
-      } else if (osc > localMaxOsc) {
-        localMaxOsc = osc;
-        localMaxP = p;
-      }
-    } else if (rising && osc < -0.05) {
-      rising = false;
-      if (localMaxOsc <= 2.8 && s.timestamp - lastPeakT > 460) {
-        peaks.push({ p: localMaxP, amp: localMaxOsc, t: s.timestamp });
-        lastPeakT = s.timestamp;
-      }
-    }
-  }
-
-  let sysFinal: number;
-  let diaFinal: number;
-  let mapVal: number;
-  let bpmFinal: number;
-  let finalTooFast = terlaluCepat;
-
-  if (peaks.length < 4) {
-    mapVal = Math.min(115, Math.max(75, Math.round(peakMmHg * 0.56)));
-    sysFinal = mapVal + 28;
-    diaFinal = mapVal - 18;
-    bpmFinal = 80;
-    finalTooFast = true;
-  } else {
-    // 1. 3-point moving average envelope smoothing (0.25 / 0.50 / 0.25)
-    const smoothAmp = peaks.map((pk, i) => {
-      const prevA = i > 0 ? peaks[i - 1].amp : pk.amp;
-      const nextA = i < peaks.length - 1 ? peaks[i + 1].amp : pk.amp;
-      return prevA * 0.25 + pk.amp * 0.5 + nextA * 0.25;
-    });
-
-    // 2. Find MAP in 75..125 mmHg (fallback 60..155 mmHg)
-    let idxMax = -1;
-    let maxAmp = 0;
-    for (let i = 0; i < peaks.length; i++) {
-      if (peaks[i].p >= 75 && peaks[i].p <= 125 && smoothAmp[i] > maxAmp) {
-        maxAmp = smoothAmp[i];
-        idxMax = i;
-      }
-    }
-    if (idxMax === -1) {
-      for (let i = 0; i < peaks.length; i++) {
-        if (peaks[i].p >= 60 && peaks[i].p <= 155 && smoothAmp[i] > maxAmp) {
-          maxAmp = smoothAmp[i];
-          idxMax = i;
-        }
-      }
-    }
-    if (idxMax === -1) idxMax = Math.floor(peaks.length / 2);
-
-    const mapPressure = peaks[idxMax].p;
-
-    // 3. SBP (ratio 0.55 above MAP, <= 175 mmHg)
-    let sysPressure = mapPressure + 28;
-    for (let i = idxMax; i >= 0; i--) {
-      if (peaks[i].p <= 175 && smoothAmp[i] <= maxAmp * 0.55) {
-        sysPressure = peaks[i].p;
-        break;
-      }
-    }
-
-    // 4. DBP (ratio 0.74 below MAP, <= map - 8 mmHg)
-    let diaPressure = mapPressure - 14;
-    for (let i = idxMax + 1; i < peaks.length; i++) {
-      if (peaks[i].p <= mapPressure - 8 && smoothAmp[i] <= maxAmp * 0.74) {
-        diaPressure = peaks[i].p;
-        break;
-      }
-    }
-
-    sysFinal = Math.min(220, Math.max(85, Math.round(sysPressure)));
-    diaFinal = Math.min(120, Math.max(50, Math.round(diaPressure)));
-    if (sysFinal - diaFinal < 35) {
-      diaFinal = Math.min(110, Math.max(55, sysFinal - 48));
-    }
-    mapVal = Math.round(mapPressure);
-
-    let totalDt = 0;
-    let countDt = 0;
-    for (let i = 1; i < peaks.length; i++) {
-      const dt = peaks[i].t - peaks[i - 1].t;
-      if (dt >= 350 && dt <= 1400) {
-        totalDt += dt;
-        countDt++;
-      }
-    }
-    bpmFinal = countDt > 0 ? Math.round(60000 / (totalDt / countDt)) : 80;
-  }
-
-  return JSON.stringify({
-    device_id: deviceId,
-    systolic_mmHg: sysFinal,
-    diastolic_mmHg: diaFinal,
-    heart_rate_bpm: bpmFinal,
-    map_mmHg: mapVal,
-    muscle_contraction: ototTegang,
-    fast_deflation: finalTooFast,
-    deflation_rate_mmHg_s: Math.max(0, lajuRata),
-    status: classifyAhaStatus(sysFinal, diaFinal, ototTegang, finalTooFast),
-  });
 }
 
 export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
@@ -524,7 +363,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     disconnectMqtt: () => {
-      clearFallbackTimer();
+      clearMissingResultTimer();
       runPeakPressure = 0;
       mqttClient.disconnect();
       set((s) => ({
@@ -541,8 +380,10 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     startCheckup: () => {
-      clearFallbackTimer();
+      clearMissingResultTimer();
       runPeakPressure = 0;
+      lastFinalResultRaw = '';
+      lastFinalResultAt = 0;
       if (simTimer) {
         clearInterval(simTimer);
         simTimer = null;
@@ -579,7 +420,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     stopCheckup: () => {
-      clearFallbackTimer();
+      clearMissingResultTimer();
       runPeakPressure = 0;
       const wasSim = get().simulationActive;
       if (simTimer) {
@@ -671,23 +512,24 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         activeRunSamples: [...s.activeRunSamples, streamEntry],
       }));
 
-      // Debounced 2.5s silence fallback if ESP32 exited DEFLATION (<= 45 mmHg -> STANDBY)
-      // after inflating >= 145 mmHg (last raw_pressure packet is typically ~45.1..52 mmHg).
+      // Diagnostic warning only after 5s silence below 52 mmHg — NEVER compute fake SBP/DBP in browser
       if (!get().simulationActive && runPeakPressure >= 145 && reading.tekanan <= 52.0) {
-        clearFallbackTimer();
-        fallbackResultTimer = setTimeout(() => {
-          fallbackResultTimer = null;
+        clearMissingResultTimer();
+        missingResultTimer = setTimeout(() => {
+          missingResultTimer = null;
           const st = get();
           if (st.checkupStatus === 'running' && !st.simulationActive) {
-            const computedJson = computeFallbackOscilloResult(
-              st.activeRunSamples,
-              st.device.deviceId,
+            pushLog(
+              makeLog(
+                'warn',
+                'mqtt',
+                'Tekanan sudah turun di bawah 52 mmHg tetapi paket final_result dari ESP32 belum diterima. Pastikan sketch telebp_esp32.ino terbaru (mqtt.setBufferSize(768)) sudah di-upload ke ESP32.',
+              ),
             );
-            st.ingestFinalResultRaw(computedJson);
           }
-        }, 2500);
+        }, 5000);
       } else if (reading.tekanan > 52.0) {
-        clearFallbackTimer();
+        clearMissingResultTimer();
       }
 
       pendingReadings.push(reading);
@@ -702,11 +544,15 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
 
     ingestFinalResultRaw: (rawText: string) => {
       const currentStatus = get().checkupStatus;
-      if (currentStatus === 'completed' || currentStatus === 'stopped') {
+      if (currentStatus === 'stopped') {
         set((s) => ({ pausedPacketCount: s.pausedPacketCount + 1 }));
         return;
       }
-      clearFallbackTimer();
+      const now = Date.now();
+      if (rawText === lastFinalResultRaw && now - lastFinalResultAt < 3000) {
+        return;
+      }
+      clearMissingResultTimer();
       runPeakPressure = 0;
       const res = validateFinalResultPayload(rawText);
       if (!res.ok) {
@@ -719,6 +565,8 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
         }));
         return;
       }
+      lastFinalResultRaw = rawText;
+      lastFinalResultAt = now;
 
       const r = res.result;
       const isInvalid = r.status.startsWith('INVALID_') || r.muscle_contraction || r.fast_deflation;
@@ -843,7 +691,7 @@ export const useTelemetryStore = create<TelemetryStoreState>((set, get) => {
     },
 
     startSimulation: () => {
-      clearFallbackTimer();
+      clearMissingResultTimer();
       runPeakPressure = 0;
       if (simTimer) clearInterval(simTimer);
       mqttClient.disconnect();
