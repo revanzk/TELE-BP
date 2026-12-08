@@ -28,6 +28,7 @@ export const LatestMeasurementSchema = z
 
 export const AssistantChatRequestSchema = z.object({
   message: z.string().trim().min(1).max(1500),
+  modelMode: z.enum(['flash', 'thinking']).optional(),
   sessionContext: SessionContextSchema,
   latestMeasurement: LatestMeasurementSchema,
   recentHistory: z

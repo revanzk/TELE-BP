@@ -24,6 +24,14 @@ function checkRateLimit(clientKey: string): boolean {
   return true;
 }
 
+interface AiProviderCandidate {
+  profile: 'flash' | 'thinking';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  maxTokens: number;
+}
+
 function extractOpenAiDeltaText(rawJson: string): string | null {
   try {
     const parsed = JSON.parse(rawJson) as {
@@ -93,23 +101,46 @@ assistantRoutes.post('/chat', async (c) => {
     });
     const userPrompt = `Konteks pengukuran & sesi (JSON):\n${contextSummary}\n\nPertanyaan pengguna:\n${reqData.message}`;
 
-    const aiApiKey = (process.env.AI_API_KEY ?? '').trim();
-    const aiBaseUrl = (process.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
-    const aiModel = process.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free';
+    const flashConfig: AiProviderCandidate = {
+      profile: 'flash',
+      apiKey: (process.env.AI_API_KEY ?? '').trim(),
+      baseUrl: (process.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, ''),
+      model: process.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free',
+      maxTokens: 600,
+    };
 
-    // Primary: OpenAI-compatible TokenHarbor / DeepSeek endpoint
-    if (aiApiKey) {
+    const thinkingConfig: AiProviderCandidate = {
+      profile: 'thinking',
+      apiKey: (process.env.AI_THINKING_API_KEY ?? '').trim(),
+      baseUrl: (
+        process.env.AI_THINKING_BASE_URL?.trim() || 'https://api.apinex.bond/v1'
+      ).replace(/\/+$/, ''),
+      model: process.env.AI_THINKING_MODEL?.trim() || 'free/glm-5.3',
+      maxTokens: 1400,
+    };
+
+    const requestedMode = reqData.modelMode ?? 'flash';
+    const orderedProviders = (
+      requestedMode === 'thinking'
+        ? [thinkingConfig, flashConfig]
+        : [flashConfig, thinkingConfig]
+    ).filter((p) => p.apiKey.length > 0);
+
+    // Primary: OpenAI-compatible endpoints (Flash / Thinking) with automatic failover
+    for (let idx = 0; idx < orderedProviders.length; idx++) {
+      const provider = orderedProviders[idx];
+      const fallbackUsed = idx > 0;
       try {
-        const resp = await fetch(`${aiBaseUrl}/chat/completions`, {
+        const resp = await fetch(`${provider.baseUrl}/chat/completions`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Accept: 'text/event-stream',
-            Authorization: `Bearer ${aiApiKey}`,
+            Authorization: `Bearer ${provider.apiKey}`,
           },
           body: JSON.stringify({
-            model: aiModel,
-            max_tokens: 600,
+            model: provider.model,
+            max_tokens: provider.maxTokens,
             temperature: 0.4,
             stream: true,
             messages: [
@@ -161,7 +192,9 @@ assistantRoutes.post('/chat', async (c) => {
                         data: JSON.stringify({
                           safetyFlag: 'none',
                           mode: 'openai-compatible',
-                          model: aiModel,
+                          model: provider.model,
+                          profile: provider.profile,
+                          fallbackUsed,
                           streamed: true,
                         }),
                       });
@@ -191,7 +224,9 @@ assistantRoutes.post('/chat', async (c) => {
                         data: JSON.stringify({
                           safetyFlag: 'none',
                           mode: 'openai-compatible',
-                          model: aiModel,
+                          model: provider.model,
+                          profile: provider.profile,
+                          fallbackUsed,
                           streamed: true,
                         }),
                       });
@@ -224,7 +259,9 @@ assistantRoutes.post('/chat', async (c) => {
                 data: JSON.stringify({
                   safetyFlag: 'none',
                   mode: 'openai-compatible',
-                  model: aiModel,
+                  model: provider.model,
+                  profile: provider.profile,
+                  fallbackUsed,
                   streamed: false,
                 }),
               });
@@ -238,7 +275,7 @@ assistantRoutes.post('/chat', async (c) => {
           }
         }
       } catch {
-        // Fall through to Anthropic / local fallback
+        // Try next provider / fallback
       }
     }
 

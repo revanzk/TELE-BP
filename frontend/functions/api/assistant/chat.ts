@@ -2,10 +2,22 @@ interface Env {
   AI_API_KEY?: string;
   AI_BASE_URL?: string;
   AI_MODEL?: string;
+  AI_THINKING_API_KEY?: string;
+  AI_THINKING_BASE_URL?: string;
+  AI_THINKING_MODEL?: string;
+}
+
+interface AiProviderCandidate {
+  profile: 'flash' | 'thinking';
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  maxTokens: number;
 }
 
 interface ChatRequestBody {
   message?: string;
+  modelMode?: 'flash' | 'thinking';
   sessionContext?: {
     sessionId?: string;
     peakPressure?: number;
@@ -153,32 +165,56 @@ export const onRequestPost = async (context: {
     );
   }
 
-  const apiKey = (context.env.AI_API_KEY ?? '').trim();
-  const baseUrl = (context.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, '');
-  const model = context.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free';
+  const flashConfig: AiProviderCandidate = {
+    profile: 'flash',
+    apiKey: (context.env.AI_API_KEY ?? '').trim(),
+    baseUrl: (context.env.AI_BASE_URL?.trim() || 'https://tokenharbor.ai/v1').replace(/\/+$/, ''),
+    model: context.env.AI_MODEL?.trim() || 'deepseek-v4.1-flash:free',
+    maxTokens: 600,
+  };
 
-  let fallbackReason = !apiKey
-    ? 'AI_API_KEY belum terpasang di Cloudflare Pages (Settings → Variables and Secrets → lalu Retry deployment).'
-    : '';
+  const thinkingConfig: AiProviderCandidate = {
+    profile: 'thinking',
+    apiKey: (context.env.AI_THINKING_API_KEY ?? '').trim(),
+    baseUrl: (
+      context.env.AI_THINKING_BASE_URL?.trim() || 'https://api.apinex.bond/v1'
+    ).replace(/\/+$/, ''),
+    model: context.env.AI_THINKING_MODEL?.trim() || 'free/glm-5.3',
+    maxTokens: 1400,
+  };
 
-  if (apiKey) {
+  const requestedMode = body.modelMode === 'thinking' ? 'thinking' : 'flash';
+  const orderedProviders = (
+    requestedMode === 'thinking'
+      ? [thinkingConfig, flashConfig]
+      : [flashConfig, thinkingConfig]
+  ).filter((p) => p.apiKey.length > 0);
+
+  let fallbackReason =
+    orderedProviders.length === 0
+      ? 'AI_API_KEY atau AI_THINKING_API_KEY belum terpasang di Cloudflare Pages (Settings → Variables and Secrets → lalu Retry deployment).'
+      : '';
+
+  const contextSummary = JSON.stringify({
+    latestMeasurement: body.latestMeasurement ?? null,
+    sessionContext: body.sessionContext ?? null,
+    recentHistory: body.recentHistory ?? [],
+  });
+
+  for (let idx = 0; idx < orderedProviders.length; idx++) {
+    const provider = orderedProviders[idx];
+    const fallbackUsed = idx > 0;
     try {
-      const contextSummary = JSON.stringify({
-        latestMeasurement: body.latestMeasurement ?? null,
-        sessionContext: body.sessionContext ?? null,
-        recentHistory: body.recentHistory ?? [],
-      });
-
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
+      const resp = await fetch(`${provider.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Accept: 'text/event-stream',
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${provider.apiKey}`,
         },
         body: JSON.stringify({
-          model,
-          max_tokens: 600,
+          model: provider.model,
+          max_tokens: provider.maxTokens,
           temperature: 0.4,
           stream: true,
           messages: [
@@ -214,7 +250,9 @@ export const onRequestPost = async (context: {
                 enqueueSse('meta', {
                   safetyFlag: 'none',
                   mode: 'openai-compatible',
-                  model,
+                  model: provider.model,
+                  profile: provider.profile,
+                  fallbackUsed,
                   streamed: true,
                 });
 
@@ -308,16 +346,23 @@ export const onRequestPost = async (context: {
         const replyText = data.choices?.[0]?.message?.content?.trim();
         if (replyText) {
           return buildSseResponse(
-            { safetyFlag: 'none', mode: 'openai-compatible', model, streamed: false },
+            {
+              safetyFlag: 'none',
+              mode: 'openai-compatible',
+              model: provider.model,
+              profile: provider.profile,
+              fallbackUsed,
+              streamed: false,
+            },
             replyText,
           );
         }
-        fallbackReason = 'Respons AI kosong.';
+        fallbackReason = `Respons ${provider.model} kosong.`;
       } else {
-        fallbackReason = `TokenHarbor merespons HTTP ${resp.status}.`;
+        fallbackReason = `${provider.model} merespons HTTP ${resp.status}.`;
       }
     } catch {
-      fallbackReason = 'Gagal menghubungi endpoint AI.';
+      fallbackReason = `Gagal menghubungi ${provider.model}.`;
     }
   }
 

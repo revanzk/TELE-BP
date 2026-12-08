@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, User } from 'lucide-react';
+import { AlertTriangle, Bot, Brain, Send, ShieldCheck, Sparkles, User, Zap } from 'lucide-react';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useTelemetryStore } from '@/stores/telemetryStore';
 import { MarkdownText } from './MarkdownText';
@@ -80,6 +80,8 @@ export function AssistantView({
   const [consentToLog, setConsentToLog] = useState(false);
   const [sending, setSending] = useState(false);
   const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
+  const [modelMode, setModelMode] = useState<'flash' | 'thinking'>('flash');
+  const [activeModelLabel, setActiveModelLabel] = useState<string>('deepseek-v4.1-flash:free');
   const consumedRef = useRef<string | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const forceScrollRef = useRef(false);
@@ -143,23 +145,29 @@ export function AssistantView({
 
       if (dataLines.length === 0) return;
 
-      let payload: { safetyFlag?: AssistantSafetyFlag; text?: string };
+      let payload: { safetyFlag?: AssistantSafetyFlag; text?: string; model?: string };
       try {
         payload = JSON.parse(dataLines.join('\n')) as {
           safetyFlag?: AssistantSafetyFlag;
           text?: string;
+          model?: string;
         };
       } catch {
         return;
       }
 
-      if (evType === 'meta' && payload.safetyFlag) {
-        const safetyFlag = payload.safetyFlag;
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId ? { ...m, safetyFlag } : m,
-          ),
-        );
+      if (evType === 'meta') {
+        if (typeof payload.model === 'string' && payload.model) {
+          setActiveModelLabel(payload.model);
+        }
+        if (payload.safetyFlag) {
+          const safetyFlag = payload.safetyFlag;
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, safetyFlag } : m,
+            ),
+          );
+        }
       } else if (evType === 'delta' && typeof payload.text === 'string' && payload.text) {
         receivedDelta = true;
         const deltaText = payload.text;
@@ -177,6 +185,7 @@ export function AssistantView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: query,
+          modelMode,
           sessionContext: activeContextSession
             ? {
                 sessionId: activeContextSession.id,
@@ -354,10 +363,13 @@ export function AssistantView({
 
       {/* Right: Clean Frosted Chat Stream */}
       <section className="glass-card flex h-[540px] flex-col overflow-hidden rounded-[28px] lg:col-span-8">
-        <div className="flex items-center justify-between gap-2 border-b border-[#DCE8F4] bg-white/60 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE8F4] bg-white/60 px-5 py-3.5">
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#1F82EB]" aria-hidden="true" />
-            <h2 className="text-sm font-bold text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
+            <div>
+              <h2 className="text-sm font-bold leading-tight text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
+              <p className="font-mono-tabular text-[10px] text-[#60768D]">{activeModelLabel}</p>
+            </div>
           </div>
           <div className="flex items-center gap-2">
             {sending && (
@@ -366,9 +378,42 @@ export function AssistantView({
                 <span>Streaming...</span>
               </span>
             )}
-            <span className="rounded-full bg-[#EAF3FD] px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">
-              DeepSeek V4.1 Flash
-            </span>
+            <div className="inline-flex items-center rounded-full border border-[#D3E2F2] bg-white/90 p-0.5">
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  setModelMode('flash');
+                  setActiveModelLabel('deepseek-v4.1-flash:free');
+                }}
+                title="DeepSeek V4.1 Flash — Cepat"
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                  modelMode === 'flash'
+                    ? 'pill-blue-active text-white'
+                    : 'text-[#4A6178] hover:text-[#186EC8]'
+                }`}
+              >
+                <Zap className="h-3 w-3" aria-hidden="true" />
+                <span>Flash</span>
+              </button>
+              <button
+                type="button"
+                disabled={sending}
+                onClick={() => {
+                  setModelMode('thinking');
+                  setActiveModelLabel('free/glm-5.3');
+                }}
+                title="APINEX GLM-5.3 — Analisa Mendalam"
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-60 ${
+                  modelMode === 'thinking'
+                    ? 'pill-blue-active text-white'
+                    : 'text-[#4A6178] hover:text-[#186EC8]'
+                }`}
+              >
+                <Brain className="h-3 w-3" aria-hidden="true" />
+                <span>GLM-5.3</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -406,7 +451,9 @@ export function AssistantView({
                       <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB] [animation-delay:-0.2s]" />
                       <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB] [animation-delay:-0.1s]" />
                       <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB]" />
-                      <span className="ml-1">Mengetik...</span>
+                      <span className="ml-1">
+                        {modelMode === 'thinking' ? 'Berpikir...' : 'Mengetik...'}
+                      </span>
                     </div>
                   ) : msg.id === streamingMessageId ? (
                     <div className="space-y-1">
