@@ -9,6 +9,7 @@ import {
   createHologramBodyMaterial,
   HolographicChamberStage,
   HolographicHeartSystem,
+  TronNeonFloor,
 } from './HologramRig';
 
 export type BuiltinModelPreset = 'blue_diagram' | 'gigachad';
@@ -18,6 +19,7 @@ export interface CyberArmSceneProps {
   customGlbUrl: string | null;
   pressure: number;
   visualState: CyberArmVisualState;
+  isTesting: boolean;
   reducedMotion: boolean;
   cameraMode: 'human' | 'arm';
   cameraActionId: number;
@@ -376,6 +378,7 @@ function Full360HumanGlb({
   anatomy,
   pressure,
   visualState,
+  isTesting,
   reducedMotion,
   focusRefs,
 }: {
@@ -385,6 +388,7 @@ function Full360HumanGlb({
   anatomy: PresetAnatomyConfig;
   pressure: number;
   visualState: CyberArmVisualState;
+  isTesting: boolean;
   reducedMotion: boolean;
   focusRefs: React.MutableRefObject<FocusRefs>;
 }) {
@@ -580,6 +584,7 @@ function Full360HumanGlb({
           visualState={visualState}
           pressure={pressure}
           reducedMotion={reducedMotion}
+          isActive={isTesting}
         />
       )}
 
@@ -660,6 +665,7 @@ export default function CyberArmScene({
   customGlbUrl,
   pressure,
   visualState,
+  isTesting,
   reducedMotion,
   cameraMode,
   cameraActionId,
@@ -722,6 +728,7 @@ export default function CyberArmScene({
         anatomy={anatomy}
         pressure={pressure}
         visualState={visualState}
+        isTesting={isTesting}
         reducedMotion={reducedMotion}
         focusRefs={focusRefs}
       />
@@ -729,6 +736,12 @@ export default function CyberArmScene({
       {isHologramMode ? (
         <>
           <HolographicChamberStage visualState={visualState} reducedMotion={reducedMotion} />
+          <TronNeonFloor
+            active={isTesting || visualState === 'active_inflating' || visualState === 'triggered_limit'}
+            visualState={visualState}
+            reducedMotion={reducedMotion}
+            isHologramMode={true}
+          />
           <Grid
             position={[0, -0.056, 0]}
             args={[14, 14]}
@@ -744,6 +757,12 @@ export default function CyberArmScene({
         </>
       ) : (
         <>
+          <TronNeonFloor
+            active={isTesting || visualState === 'active_inflating' || visualState === 'triggered_limit'}
+            visualState={visualState}
+            reducedMotion={reducedMotion}
+            isHologramMode={false}
+          />
           <Grid
             position={[0, 0.002, 0]}
             args={[10, 10]}

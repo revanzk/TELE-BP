@@ -24,6 +24,27 @@ function checkRateLimit(clientKey: string): boolean {
   return true;
 }
 
+function extractOpenAiDeltaText(rawJson: string): string | null {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      choices?: Array<{
+        delta?: { content?: unknown };
+        text?: unknown;
+      }>;
+    };
+    const choice = parsed.choices?.[0];
+    if (typeof choice?.delta?.content === 'string' && choice.delta.content.length > 0) {
+      return choice.delta.content;
+    }
+    if (typeof choice?.text === 'string' && choice.text.length > 0) {
+      return choice.text;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export const assistantRoutes = new Hono();
 
 assistantRoutes.post('/chat', async (c) => {
@@ -50,6 +71,7 @@ assistantRoutes.post('/chat', async (c) => {
   const reqData = parsed.data;
   const guardrail = evaluateGuardrails(reqData);
 
+  c.header('X-Accel-Buffering', 'no');
   return streamSSE(c, async (stream) => {
     if (guardrail.blocked && guardrail.cannedResponse) {
       await stream.writeSSE({
@@ -82,12 +104,14 @@ assistantRoutes.post('/chat', async (c) => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
             Authorization: `Bearer ${aiApiKey}`,
           },
           body: JSON.stringify({
             model: aiModel,
             max_tokens: 600,
             temperature: 0.4,
+            stream: true,
             messages: [
               { role: 'system', content: INDONESIAN_SYSTEM_PROMPT },
               { role: 'user', content: userPrompt },
@@ -96,25 +120,121 @@ assistantRoutes.post('/chat', async (c) => {
         });
 
         if (resp.ok) {
-          const data = (await resp.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          const replyText = data.choices?.[0]?.message?.content?.trim();
-          if (replyText) {
-            await stream.writeSSE({
-              event: 'meta',
-              data: JSON.stringify({
-                safetyFlag: 'none',
-                mode: 'openai-compatible',
-                model: aiModel,
-              }),
-            });
-            await stream.writeSSE({
-              event: 'delta',
-              data: JSON.stringify({ text: replyText }),
-            });
-            await stream.writeSSE({ event: 'done', data: '{}' });
-            return;
+          const contentType = (resp.headers.get('content-type') ?? '').toLowerCase();
+
+          if (resp.body && !contentType.includes('application/json')) {
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buffer = '';
+            let metaSent = false;
+            let emittedAnyText = false;
+            let doneSeen = false;
+
+            try {
+              while (!doneSeen) {
+                if (stream.aborted) {
+                  await reader.cancel().catch(() => {});
+                  return;
+                }
+
+                const { done, value } = await reader.read();
+                if (done) break;
+
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split(/\r?\n/);
+                buffer = lines.pop() ?? '';
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (!trimmed.startsWith('data:')) continue;
+                  const dataStr = trimmed.slice(5).trim();
+                  if (!dataStr) continue;
+                  if (dataStr === '[DONE]') {
+                    doneSeen = true;
+                    break;
+                  }
+                  const deltaText = extractOpenAiDeltaText(dataStr);
+                  if (deltaText) {
+                    if (!metaSent) {
+                      await stream.writeSSE({
+                        event: 'meta',
+                        data: JSON.stringify({
+                          safetyFlag: 'none',
+                          mode: 'openai-compatible',
+                          model: aiModel,
+                          streamed: true,
+                        }),
+                      });
+                      metaSent = true;
+                    }
+                    await stream.writeSSE({
+                      event: 'delta',
+                      data: JSON.stringify({ text: deltaText }),
+                    });
+                    emittedAnyText = true;
+                  }
+                }
+              }
+
+              if (!doneSeen) {
+                const tail = buffer + decoder.decode();
+                for (const line of tail.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (!trimmed.startsWith('data:')) continue;
+                  const dataStr = trimmed.slice(5).trim();
+                  if (!dataStr || dataStr === '[DONE]') continue;
+                  const deltaText = extractOpenAiDeltaText(dataStr);
+                  if (deltaText) {
+                    if (!metaSent) {
+                      await stream.writeSSE({
+                        event: 'meta',
+                        data: JSON.stringify({
+                          safetyFlag: 'none',
+                          mode: 'openai-compatible',
+                          model: aiModel,
+                          streamed: true,
+                        }),
+                      });
+                      metaSent = true;
+                    }
+                    await stream.writeSSE({
+                      event: 'delta',
+                      data: JSON.stringify({ text: deltaText }),
+                    });
+                    emittedAnyText = true;
+                  }
+                }
+              }
+
+              if (emittedAnyText) {
+                await stream.writeSSE({ event: 'done', data: '{}' });
+                return;
+              }
+            } finally {
+              void reader.cancel().catch(() => {});
+            }
+          } else {
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const replyText = data.choices?.[0]?.message?.content?.trim();
+            if (replyText) {
+              await stream.writeSSE({
+                event: 'meta',
+                data: JSON.stringify({
+                  safetyFlag: 'none',
+                  mode: 'openai-compatible',
+                  model: aiModel,
+                  streamed: false,
+                }),
+              });
+              await stream.writeSSE({
+                event: 'delta',
+                data: JSON.stringify({ text: replyText }),
+              });
+              await stream.writeSSE({ event: 'done', data: '{}' });
+              return;
+            }
           }
         }
       } catch {

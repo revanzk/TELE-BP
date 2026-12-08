@@ -104,7 +104,6 @@ export function LiveDashboardPage({
     stopCheckup,
     startSimulation,
     stopSimulation,
-    triggerSimLimitPulse,
   } = useTelemetryStore();
   const { history } = useSessionStore();
   const [quickPrompt, setQuickPrompt] = useState('');
@@ -186,9 +185,9 @@ export function LiveDashboardPage({
           <button
             type="button"
             onClick={startCheckup}
-            className="pill-blue-active inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-semibold text-white transition-all hover:scale-[1.01]"
+            className="pill-blue-active inline-flex items-center gap-2 rounded-full px-5 py-2 text-[13px] font-bold text-white shadow-[0_8px_20px_rgba(24,110,200,0.28)] transition-all hover:scale-[1.02]"
           >
-            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
+            <Activity className="h-4 w-4" aria-hidden="true" />
             <span>
               {checkupStatus === 'running' && !simulationActive ? 'Test (Aktif)' : 'Test'}
             </span>
@@ -197,9 +196,9 @@ export function LiveDashboardPage({
           <button
             type="button"
             onClick={stopCheckup}
-            className="inline-flex items-center gap-1.5 rounded-full border border-[#F8BBD0] bg-[#FFF0F5] px-3.5 py-1.5 text-xs font-semibold text-[#D4174E] transition-all hover:bg-[#FFE3EC]"
+            className="inline-flex items-center gap-1 rounded-full border border-[#F8BBD0] bg-[#FFF0F5] px-3 py-1.5 text-[11px] font-semibold text-[#D4174E] transition-all hover:bg-[#FFE3EC]"
           >
-            <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+            <Square className="h-3 w-3 fill-current" aria-hidden="true" />
             <span>Stop</span>
           </button>
 
@@ -532,8 +531,7 @@ export function LiveDashboardPage({
             <CyberArmViewport
               pressure={latestReading?.tekanan ?? 0}
               visualState={visualState}
-              isTesting={simulationActive}
-              onTriggerDemoPulse={triggerSimLimitPulse}
+              isTesting={simulationActive || checkupStatus === 'running'}
             />
           </div>
 

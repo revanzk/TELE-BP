@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
-import { Archive, Eye, Focus, Layers, Upload, User, Zap, ZoomIn, ZoomOut } from 'lucide-react';
+import { Archive, Eye, Focus, Layers, Upload, User, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CyberArmVisualState } from '@/lib/types/telemetry';
 import { usePrefersReducedMotion } from '@/lib/motion/presets';
 import type { BuiltinModelPreset } from './CyberArmScene';
@@ -10,7 +10,6 @@ interface CyberArmViewportProps {
   pressure: number;
   visualState: CyberArmVisualState;
   isTesting: boolean;
-  onTriggerDemoPulse?: () => void;
 }
 
 const STATE_BADGE: Record<CyberArmVisualState, { label: string; className: string }> = {
@@ -96,7 +95,6 @@ export function CyberArmViewport({
   pressure,
   visualState,
   isTesting,
-  onTriggerDemoPulse,
 }: CyberArmViewportProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [webglSupported] = useState(() => detectWebGLSupport());
@@ -111,11 +109,7 @@ export function CyberArmViewport({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const autoCamera: 'human' | 'arm' =
-    isTesting ||
-    visualState === 'active_inflating' ||
-    visualState === 'triggered_limit'
-      ? 'arm'
-      : 'human';
+    visualState === 'active_inflating' || visualState === 'triggered_limit' ? 'arm' : 'human';
 
   useEffect(() => {
     setManualCamera(null);
@@ -303,6 +297,7 @@ export function CyberArmViewport({
                 customGlbUrl={customGlbUrl}
                 pressure={pressure}
                 visualState={visualState}
+                isTesting={isTesting}
                 reducedMotion={reducedMotion}
                 cameraMode={cameraMode}
                 cameraActionId={cameraActionId}
@@ -327,16 +322,6 @@ export function CyberArmViewport({
             ? 'Tarik untuk putar 360° · scroll / tombol +/- untuk zoom bebas'
             : 'Mode Zoom Lengan aktif · tarik atau scroll untuk atur sudut pandang'}
         </span>
-        {onTriggerDemoPulse && (
-          <button
-            type="button"
-            onClick={onTriggerDemoPulse}
-            className="inline-flex items-center gap-1 rounded-full border border-[#FF4D7D]/55 bg-[#FF2A5F]/18 px-2.5 py-0.5 font-semibold text-[#FF94B1] transition-colors hover:bg-[#FF2A5F]/30 hover:text-white"
-          >
-            <Zap className="h-3 w-3" aria-hidden="true" />
-            <span>Uji Trigger</span>
-          </button>
-        )}
       </div>
     </section>
   );

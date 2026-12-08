@@ -231,10 +231,12 @@ export function HolographicHeartSystem({
   visualState,
   pressure,
   reducedMotion,
+  isActive = false,
 }: {
   visualState: CyberArmVisualState;
   pressure: number;
   reducedMotion: boolean;
+  isActive?: boolean;
 }) {
   const heartGltf = useGLTF(HOLO_HEART_GLB_URL);
   const heartGroupRef = useRef<THREE.Group>(null);
@@ -300,11 +302,12 @@ export function HolographicHeartSystem({
   useFrame((state) => {
     const t = state.clock.elapsedTime;
     const isTriggered = visualState === 'triggered_limit';
-    const isActive = visualState === 'active_inflating' || isTriggered;
-    const bpm = isTriggered ? 124 : isActive ? 94 + Math.min(24, pressure * 0.13) : 70;
-    const beat = reducedMotion ? 0.25 : computeCardiacBeat(t, bpm);
+    const isInflating = visualState === 'active_inflating' || isTriggered;
+    const heartRunning = isActive || isInflating;
+    const bpm = isTriggered ? 124 : isInflating ? 94 + Math.min(24, pressure * 0.13) : 70;
+    const beat = !heartRunning ? 0 : reducedMotion ? 0.25 : computeCardiacBeat(t, bpm);
 
-    heartMat.uniforms.uTime.value = t;
+    heartMat.uniforms.uTime.value = heartRunning ? t : 0;
     heartMat.uniforms.uBeat.value = beat;
     if (isTriggered) {
       heartMat.uniforms.uCoreColor.value.set('#FF1E56');
@@ -323,15 +326,21 @@ export function HolographicHeartSystem({
     }
 
     if (coreLightRef.current) {
-      coreLightRef.current.intensity = 1.1 + beat * (isTriggered ? 2.4 : 1.4);
+      coreLightRef.current.intensity = heartRunning
+        ? 1.1 + beat * (isTriggered ? 2.4 : 1.4)
+        : 0.85;
       coreLightRef.current.color.set(isTriggered ? '#FF2A5F' : '#FF477E');
     }
 
     if (pulseRingRef.current) {
-      if (reducedMotion) {
+      if (!heartRunning) {
+        pulseRingRef.current.visible = false;
+      } else if (reducedMotion) {
+        pulseRingRef.current.visible = true;
         pulseRingRef.current.scale.set(1.15, 1.15, 1);
         (pulseRingRef.current.material as THREE.MeshBasicMaterial).opacity = 0.25;
       } else {
+        pulseRingRef.current.visible = true;
         const period = 60 / bpm;
         const frac = (t % period) / period;
         const ringScale = 0.8 + frac * 1.9;
@@ -342,11 +351,11 @@ export function HolographicHeartSystem({
     }
 
     if (arterialPacketRef.current) {
-      if (reducedMotion || visualState === 'offline') {
+      if (!heartRunning || reducedMotion || visualState === 'offline') {
         arterialPacketRef.current.visible = false;
       } else {
         arterialPacketRef.current.visible = true;
-        const speed = isTriggered ? 1.85 : isActive ? 1.25 : 0.72;
+        const speed = isTriggered ? 1.85 : isInflating ? 1.25 : 0.72;
         const frac = (t * speed) % 1;
         arterialPacketRef.current.position.copy(arteryCurve.getPointAt(frac));
       }
@@ -648,6 +657,171 @@ export function HolographicChamberStage({
 
       {/* Subtle upward cyan bounce light from emitter pedestal illuminating underside & table */}
       <pointLight position={[0, 0.18, 0.05]} intensity={2.2} distance={2.8} decay={2} color={accentHex} />
+    </group>
+  );
+}
+
+const TRON_FLOOR_VERTEX = /* glsl */ `
+  varying vec3 vWorldPos;
+  void main() {
+    vec4 wp = modelMatrix * vec4(position, 1.0);
+    vWorldPos = wp.xyz;
+    gl_Position = projectionMatrix * viewMatrix * wp;
+  }
+`;
+
+const TRON_FLOOR_FRAGMENT = /* glsl */ `
+  uniform float uBurstTime;
+  uniform vec3 uPrimaryColor;
+  uniform vec3 uSecondaryColor;
+  varying vec3 vWorldPos;
+
+  float gridLine(vec2 coord, float thickness) {
+    vec2 g = abs(fract(coord - 0.5) - 0.5) / fwidth(coord);
+    float d = min(g.x, g.y);
+    return 1.0 - min(d / thickness, 1.0);
+  }
+
+  void main() {
+    if (uBurstTime < 0.0 || uBurstTime > 2.1) discard;
+
+    vec2 xz = vWorldPos.xz;
+    float r = length(xz);
+
+    // Square Tron grid cells (minor 0.32m + major 1.28m)
+    float minorGrid = gridLine(xz / 0.32, 1.35);
+    float majorGrid = gridLine(xz / 1.28, 2.0);
+
+    // Subtle square tile interior border glow
+    vec2 cellFrac = abs(fract(xz / 0.32) - 0.5);
+    float squareEdge = smoothstep(0.38, 0.50, max(cellFrac.x, cellFrac.y));
+
+    // Glowing intersection nodes at square corners
+    vec2 cornerDist = abs(fract(xz / 0.32 + 0.5) - 0.5);
+    float nodeGlow = 1.0 - smoothstep(0.0, 0.11, length(cornerDist));
+
+    // Exactly 2 fast Tron radial pulse waves sweeping from center (0,0) to edges (r ~ 7.6) then stopping
+    float w1 = uBurstTime * 5.8;
+    float w2 = (uBurstTime - 0.42) * 5.8;
+
+    float band1 = (uBurstTime >= 0.0 && w1 <= 8.8)
+      ? (smoothstep(1.15, 0.0, abs(r - w1)) + 0.35 * exp(-max(0.0, w1 - r) * 1.1) * step(r, w1))
+      : 0.0;
+    float band2 = (uBurstTime >= 0.42 && w2 <= 8.8)
+      ? (smoothstep(1.15, 0.0, abs(r - w2)) + 0.35 * exp(-max(0.0, w2 - r) * 1.1) * step(r, w2))
+      : 0.0;
+    float radialWave = clamp(max(band1, band2), 0.0, 1.45);
+
+    float envelope = 1.0 - smoothstep(1.55, 2.05, uBurstTime);
+    float outerFade = 1.0 - smoothstep(4.2, 7.6, r);
+
+    float lineEnergy = (minorGrid * 0.9 + majorGrid * 1.2 + nodeGlow * 0.8 + squareEdge * 0.14);
+    float intensity = lineEnergy * radialWave * outerFade * envelope * 1.1;
+
+    vec3 col = mix(uSecondaryColor, uPrimaryColor, clamp(radialWave * 0.85, 0.0, 1.0));
+    col += vec3(0.45, 0.85, 1.0) * pow(clamp(radialWave - 0.35, 0.0, 1.0), 2.0) * (minorGrid + majorGrid) * 0.55;
+
+    float alpha = clamp(intensity, 0.0, 0.95);
+    if (alpha <= 0.005) discard;
+    gl_FragColor = vec4(col * intensity, alpha);
+  }
+`;
+
+/**
+ * Tron-inspired neon square grid floor that fires 2 fast radial bursts from the center
+ * outward to the edges when Test or Simulasi 4 Hz starts, then stops cleanly.
+ */
+export function TronNeonFloor({
+  active,
+  visualState,
+  reducedMotion,
+  isHologramMode,
+}: {
+  active: boolean;
+  visualState: CyberArmVisualState;
+  reducedMotion: boolean;
+  isHologramMode: boolean;
+}) {
+  const prevActiveRef = useRef(false);
+  const burstTimeRef = useRef(-1);
+
+  const floorMat = useMemo(
+    () =>
+      new THREE.ShaderMaterial({
+        uniforms: {
+          uBurstTime: { value: -1 },
+          uPrimaryColor: { value: new THREE.Color('#00F0FF') },
+          uSecondaryColor: { value: new THREE.Color('#197BFF') },
+        },
+        vertexShader: TRON_FLOOR_VERTEX,
+        fragmentShader: TRON_FLOOR_FRAGMENT,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    return () => {
+      floorMat.dispose();
+    };
+  }, [floorMat]);
+
+  useFrame((_state, delta) => {
+    if (active && !prevActiveRef.current) {
+      burstTimeRef.current = 0;
+    } else if (!active && prevActiveRef.current) {
+      burstTimeRef.current = -1;
+    }
+    prevActiveRef.current = active;
+
+    if (burstTimeRef.current >= 0) {
+      if (reducedMotion) {
+        burstTimeRef.current = 0.65;
+      } else {
+        burstTimeRef.current += delta;
+        if (burstTimeRef.current > 2.15) {
+          burstTimeRef.current = -1;
+        }
+      }
+    }
+
+    floorMat.uniforms.uBurstTime.value = burstTimeRef.current;
+
+    if (visualState === 'triggered_limit') {
+      floorMat.uniforms.uPrimaryColor.value.set('#FF2A6D');
+      floorMat.uniforms.uSecondaryColor.value.set('#FF7A59');
+    } else if (visualState === 'signal_degraded') {
+      floorMat.uniforms.uPrimaryColor.value.set('#FFC145');
+      floorMat.uniforms.uSecondaryColor.value.set('#FF7B29');
+    } else {
+      floorMat.uniforms.uPrimaryColor.value.set('#00F2FF');
+      floorMat.uniforms.uSecondaryColor.value.set('#1B78FF');
+    }
+  });
+
+  return (
+    <group>
+      {/* Full chamber Tron neon square floor */}
+      <mesh
+        position={[0, isHologramMode ? -0.054 : 0.003, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        material={floorMat}
+      >
+        <planeGeometry args={[16, 16]} />
+      </mesh>
+
+      {/* Matched center emitter tabletop surface so the Tron wave starts dead-center under the feet */}
+      {isHologramMode && (
+        <mesh
+          position={[0, 0.0005, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          material={floorMat}
+        >
+          <planeGeometry args={[2.08, 1.63]} />
+        </mesh>
+      )}
     </group>
   );
 }

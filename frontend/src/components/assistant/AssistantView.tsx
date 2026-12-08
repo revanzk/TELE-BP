@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Bot, Send, ShieldCheck, Sparkles, User } from 'lucide-react';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useTelemetryStore } from '@/stores/telemetryStore';
+import { MarkdownText } from './MarkdownText';
 import type {
   AssistantMessage,
   AssistantSafetyFlag,
@@ -78,7 +79,20 @@ export function AssistantView({
   const [input, setInput] = useState('');
   const [consentToLog, setConsentToLog] = useState(false);
   const [sending, setSending] = useState(false);
+  const [streamingMessageId, setStreamingMessageId] = useState<string | null>(null);
   const consumedRef = useRef<string | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const forceScrollRef = useRef(false);
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (forceScrollRef.current || distanceFromBottom < 180) {
+      el.scrollTop = el.scrollHeight;
+      forceScrollRef.current = false;
+    }
+  }, [messages]);
 
   const sendMessage = async (textOverride?: string) => {
     const query = (textOverride ?? input).trim();
@@ -94,6 +108,7 @@ export function AssistantView({
     };
 
     const assistantId = `a-${Date.now() + 1}`;
+    forceScrollRef.current = true;
     setMessages((prev) => [
       ...prev,
       userMsg,
@@ -108,6 +123,53 @@ export function AssistantView({
     ]);
     setInput('');
     setSending(true);
+    setStreamingMessageId(assistantId);
+
+    let receivedDelta = false;
+
+    const processEventBlock = (rawBlock: string) => {
+      const lines = rawBlock.split('\n');
+      let evType = '';
+      const dataLines: string[] = [];
+
+      for (const line of lines) {
+        if (!line || line.startsWith(':')) continue;
+        if (line.startsWith('event:')) {
+          evType = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+
+      if (dataLines.length === 0) return;
+
+      let payload: { safetyFlag?: AssistantSafetyFlag; text?: string };
+      try {
+        payload = JSON.parse(dataLines.join('\n')) as {
+          safetyFlag?: AssistantSafetyFlag;
+          text?: string;
+        };
+      } catch {
+        return;
+      }
+
+      if (evType === 'meta' && payload.safetyFlag) {
+        const safetyFlag = payload.safetyFlag;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, safetyFlag } : m,
+          ),
+        );
+      } else if (evType === 'delta' && typeof payload.text === 'string' && payload.text) {
+        receivedDelta = true;
+        const deltaText = payload.text;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: m.content + deltaText } : m,
+          ),
+        );
+      }
+    };
 
     try {
       const res = await fetch('/api/assistant/chat', {
@@ -157,40 +219,34 @@ export function AssistantView({
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
+        buffer = (buffer + decoder.decode(value, { stream: true })).replace(/\r\n/g, '\n');
         const events = buffer.split('\n\n');
         buffer = events.pop() ?? '';
 
         for (const chunk of events) {
-          const eventMatch = chunk.match(/^event:\s*(.+)$/m);
-          const dataMatch = chunk.match(/^data:\s*(.+)$/m);
-          if (!dataMatch) continue;
-          const evType = eventMatch?.[1]?.trim();
-          const payload = JSON.parse(dataMatch[1]);
-
-          if (evType === 'meta' && payload.safetyFlag) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId ? { ...m, safetyFlag: payload.safetyFlag } : m,
-              ),
-            );
-          } else if (evType === 'delta' && payload.text) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantId ? { ...m, content: m.content + payload.text } : m,
-              ),
-            );
+          if (chunk.trim()) {
+            processEventBlock(chunk);
           }
         }
       }
+
+      buffer = (buffer + decoder.decode()).replace(/\r\n/g, '\n');
+      for (const chunk of buffer.split('\n\n')) {
+        if (chunk.trim()) {
+          processEventBlock(chunk);
+        }
+      }
     } catch {
-      const safe = buildClientSafeFallback(query, activeContextSession, latestFinalResult);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId ? { ...m, content: safe.text, safetyFlag: safe.flag } : m,
-        ),
-      );
+      if (!receivedDelta) {
+        const safe = buildClientSafeFallback(query, activeContextSession, latestFinalResult);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId ? { ...m, content: safe.text, safetyFlag: safe.flag } : m,
+          ),
+        );
+      }
     } finally {
+      setStreamingMessageId(null);
       setSending(false);
     }
   };
@@ -303,12 +359,20 @@ export function AssistantView({
             <Sparkles className="h-4 w-4 text-[#1F82EB]" aria-hidden="true" />
             <h2 className="text-sm font-bold text-[#111E2E]">Asisten Edukasi Tele-BP</h2>
           </div>
-          <span className="rounded-full bg-[#EAF3FD] px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">
-            DeepSeek V4.1 Flash
-          </span>
+          <div className="flex items-center gap-2">
+            {sending && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E6F4FE] px-2.5 py-0.5 text-[10.5px] font-semibold text-[#186EC8]">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#1F82EB]" />
+                <span>Streaming...</span>
+              </span>
+            )}
+            <span className="rounded-full bg-[#EAF3FD] px-2.5 py-0.5 font-mono-tabular text-[10.5px] font-semibold text-[#186EC8]">
+              DeepSeek V4.1 Flash
+            </span>
+          </div>
         </div>
 
-        <div className="flex-1 space-y-3.5 overflow-y-auto p-5">
+        <div ref={chatScrollRef} className="flex-1 space-y-3.5 overflow-y-auto p-5">
           {messages.map((msg) => (
             <div
               key={msg.id}
@@ -336,7 +400,28 @@ export function AssistantView({
                     <span>Eskalasi Darurat</span>
                   </div>
                 )}
-                <p className="whitespace-pre-wrap">{msg.content || '...'}</p>
+                {msg.role === 'assistant' ? (
+                  msg.id === streamingMessageId && !msg.content ? (
+                    <div className="flex items-center gap-1.5 py-0.5 text-xs font-medium text-[#567494]">
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB] [animation-delay:-0.2s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB] [animation-delay:-0.1s]" />
+                      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[#1F82EB]" />
+                      <span className="ml-1">Mengetik...</span>
+                    </div>
+                  ) : msg.id === streamingMessageId ? (
+                    <div className="space-y-1">
+                      <MarkdownText content={msg.content} />
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[#1F82EB] align-middle"
+                      />
+                    </div>
+                  ) : (
+                    <MarkdownText content={msg.content || '...'} />
+                  )
+                ) : (
+                  <p className="whitespace-pre-wrap">{msg.content || '...'}</p>
+                )}
               </div>
               {msg.role === 'user' && (
                 <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#DCEAF8] text-[#185699]">

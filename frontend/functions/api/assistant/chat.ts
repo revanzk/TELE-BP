@@ -54,6 +54,13 @@ Aturan keselamatan WAJIB (tidak boleh dilanggar):
 3. Fokus pada penjelasan bahasa awam tentang hasil tekanan darah (SBP/DBP/MAP/HR), kurva tekanan manset, teknik pengukuran yang benar (posisi duduk, manset sejajar jantung, memompa hingga batas lalu menurunkan perlahan), dan anjurkan konsultasi tenaga kesehatan bila ada kekhawatiran.
 4. Jika pengguna menyebut gejala darurat (nyeri dada, sesak napas, lemah satu sisi, pingsan, sakit kepala hebat mendadak), segera arahkan ke IGD/119.`;
 
+const SSE_HEADERS: Record<string, string> = {
+  'Content-Type': 'text/event-stream; charset=utf-8',
+  'Cache-Control': 'no-cache, no-transform',
+  Connection: 'keep-alive',
+  'X-Accel-Buffering': 'no',
+};
+
 function buildSseResponse(
   meta: Record<string, unknown>,
   text: string,
@@ -65,11 +72,29 @@ function buildSseResponse(
 
   return new Response(payload, {
     status: 200,
-    headers: {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-    },
+    headers: SSE_HEADERS,
   });
+}
+
+function extractOpenAiDeltaText(rawJson: string): string | null {
+  try {
+    const parsed = JSON.parse(rawJson) as {
+      choices?: Array<{
+        delta?: { content?: unknown };
+        text?: unknown;
+      }>;
+    };
+    const choice = parsed.choices?.[0];
+    if (typeof choice?.delta?.content === 'string' && choice.delta.content.length > 0) {
+      return choice.delta.content;
+    }
+    if (typeof choice?.text === 'string' && choice.text.length > 0) {
+      return choice.text;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function buildFallbackText(req: ChatRequestBody): string {
@@ -148,12 +173,14 @@ export const onRequestPost = async (context: {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify({
           model,
           max_tokens: 600,
           temperature: 0.4,
+          stream: true,
           messages: [
             { role: 'system', content: INDONESIAN_SYSTEM_PROMPT },
             {
@@ -165,13 +192,123 @@ export const onRequestPost = async (context: {
       });
 
       if (resp.ok) {
+        const contentType = (resp.headers.get('content-type') ?? '').toLowerCase();
+
+        if (resp.body && !contentType.includes('application/json')) {
+          const reader = resp.body.getReader();
+          const encoder = new TextEncoder();
+          const decoder = new TextDecoder();
+
+          const readable = new ReadableStream<Uint8Array>({
+            async start(controller) {
+              const enqueueSse = (event: string, data: unknown) => {
+                controller.enqueue(
+                  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+                );
+              };
+
+              let emittedAnyText = false;
+              let readerDone = false;
+
+              try {
+                enqueueSse('meta', {
+                  safetyFlag: 'none',
+                  mode: 'openai-compatible',
+                  model,
+                  streamed: true,
+                });
+
+                let buffer = '';
+                let doneSeen = false;
+
+                while (!doneSeen) {
+                  const { done, value } = await reader.read();
+                  if (done) {
+                    readerDone = true;
+                    break;
+                  }
+
+                  buffer += decoder.decode(value, { stream: true });
+                  const lines = buffer.split(/\r?\n/);
+                  buffer = lines.pop() ?? '';
+
+                  for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith('data:')) continue;
+                    const dataStr = trimmed.slice(5).trim();
+                    if (!dataStr) continue;
+                    if (dataStr === '[DONE]') {
+                      doneSeen = true;
+                      break;
+                    }
+                    const deltaText = extractOpenAiDeltaText(dataStr);
+                    if (deltaText) {
+                      emittedAnyText = true;
+                      enqueueSse('delta', { text: deltaText });
+                    }
+                  }
+                }
+
+                if (!doneSeen) {
+                  const tail = buffer + decoder.decode();
+                  for (const line of tail.split(/\r?\n/)) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith('data:')) continue;
+                    const dataStr = trimmed.slice(5).trim();
+                    if (!dataStr || dataStr === '[DONE]') continue;
+                    const deltaText = extractOpenAiDeltaText(dataStr);
+                    if (deltaText) {
+                      emittedAnyText = true;
+                      enqueueSse('delta', { text: deltaText });
+                    }
+                  }
+                }
+
+                if (!emittedAnyText) {
+                  const fallbackText = `${buildFallbackText(body)}\n\n[Info sistem: Respons AI kosong.]`;
+                  enqueueSse('delta', { text: fallbackText });
+                }
+
+                enqueueSse('done', {});
+              } catch {
+                if (!emittedAnyText) {
+                  const fallbackText = `${buildFallbackText(body)}\n\n[Info sistem: Stream AI terputus.]`;
+                  enqueueSse('delta', { text: fallbackText });
+                }
+                try {
+                  enqueueSse('done', {});
+                } catch {
+                  // Controller already closed
+                }
+              } finally {
+                if (!readerDone) {
+                  void reader.cancel().catch(() => {});
+                }
+                try {
+                  controller.close();
+                } catch {
+                  // Already closed
+                }
+              }
+            },
+            cancel() {
+              void reader.cancel().catch(() => {});
+            },
+          });
+
+          return new Response(readable, {
+            status: 200,
+            headers: SSE_HEADERS,
+          });
+        }
+
         const data = (await resp.json()) as {
           choices?: Array<{ message?: { content?: string } }>;
         };
         const replyText = data.choices?.[0]?.message?.content?.trim();
         if (replyText) {
           return buildSseResponse(
-            { safetyFlag: 'none', mode: 'openai-compatible', model },
+            { safetyFlag: 'none', mode: 'openai-compatible', model, streamed: false },
             replyText,
           );
         }

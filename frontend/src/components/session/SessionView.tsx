@@ -22,7 +22,7 @@ const PREP_STEPS = [
 ];
 
 export function SessionView({ onOpenAssistant }: SessionViewProps) {
-  const { device, latestReading, simulationActive, visualState, startSimulation, triggerSimLimitPulse } =
+  const { device, latestReading, simulationActive, visualState, startSimulation } =
     useTelemetryStore();
   const {
     activeSession,
@@ -220,7 +220,6 @@ export function SessionView({ onOpenAssistant }: SessionViewProps) {
             activeSession?.hadOfflineDropout ? 'signal_degraded' : visualState
           }
           isTesting={Boolean(activeSession) || simulationActive}
-          onTriggerDemoPulse={triggerSimLimitPulse}
         />
       </div>
     </div>
